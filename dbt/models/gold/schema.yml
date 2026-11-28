@@ -1,0 +1,296 @@
+version: 2
+
+models:
+  - name: dim_area
+    description: >
+      Area dimension: one row per neighbourhood (41 + "Unknown"), from the seed
+      `area`. Fire/EMS and police facts join on `area`. Citywide figures are the
+      sum over all rows. Contract enforced: column name and type are fixed.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: area
+        data_type: text
+        description: Natural key; neighbourhood name exactly as in Silver.
+        data_tests:
+          - not_null
+          - unique
+
+  - name: dim_service
+    description: >
+      Service dimension: one row per service, from the seed `service` (9 rows:
+      Fire/EMS Fire, EMS, Traffic Collision, Other, Unmapped; Police Police, MTA,
+      HEART, Sheriff). Natural key = department + source_value. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Part of the key. Fire/EMS or Police.
+        data_tests:
+          - not_null
+      - name: source_value
+        data_type: text
+        description: Part of the key. Exact Silver value the facts join on.
+        data_tests:
+          - not_null
+      - name: service_name
+        data_type: text
+        description: Reader-facing label ("MTA" for Municipal Transportation Agency).
+        data_tests:
+          - not_null
+
+  - name: dim_time
+    description: >
+      Time dimension: one row per UTC hour, no gaps, from local midnight of
+      silver_start_date (2015-01-01 08:00 UTC) to the hour of the latest
+      received call in Silver. Hours without calls are included. Local values in
+      America/Los_Angeles. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: Key. Start of the UTC hour; facts join on the received time truncated to the hour.
+        data_tests:
+          - not_null
+          - unique
+      - name: hour_local
+        data_type: timestamp without time zone
+        description: >
+          Same hour in San Francisco local time. Not unique: the repeated
+          November hour occurs twice; the skipped March hour never occurs.
+      - name: date_local
+        data_type: date
+      - name: weekday
+        data_type: text
+        description: Local weekday name, Monday … Sunday.
+      - name: weekday_number
+        data_type: integer
+        description: ISO weekday, 1 = Monday … 7 = Sunday.
+      - name: hour_of_day
+        data_type: integer
+      - name: hour_of_week
+        data_type: integer
+        description: 0 = Monday 00:00 local … 167 = Sunday 23:00 local (slot used for the weekly baseline).
+      - name: iso_week
+        data_type: integer
+        description: ISO week number; use together with iso_year (late December can belong to week 1 of the next year).
+      - name: iso_year
+        data_type: integer
+      - name: month
+        data_type: integer
+      - name: year
+        data_type: integer
+      - name: is_repeated_fallback_hour
+        data_type: boolean
+        description: >
+          True for both UTC hours that map to the same local hour on the November
+          clock-change day. Hourly weather joins skip these hours. Only a
+          marker: how calls in this hour are corrected is still open.
+        data_tests:
+          - not_null
+
+  - name: fct_fire_call
+    description: >
+      Fire/EMS call fact: one row per call_number from silver.fire_ems_call
+      (times of the first dispatched unit). Joins dim_time on hour_utc, dim_area
+      on area, dim_service on department + service_source_value. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: call_number
+        data_type: text
+        description: Key, one row per call.
+        data_tests:
+          - not_null
+          - unique
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: Received time truncated to the UTC hour; key to dim_time.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_time')
+                field: hour_utc
+      - name: area
+        data_type: text
+        description: Key to dim_area.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_area')
+                field: area
+      - name: department
+        data_type: text
+        description: Always "Fire/EMS"; with service_source_value the key to dim_service.
+        data_tests:
+          - not_null
+      - name: service_source_value
+        data_type: text
+        description: Service class from Silver; with department the key to dim_service.
+        data_tests:
+          - not_null
+      - name: received_utc
+        data_type: timestamp with time zone
+      - name: dispatch_utc
+        data_type: timestamp with time zone
+        description: First unit's dispatch time.
+      - name: on_scene_utc
+        data_type: timestamp with time zone
+        description: First unit's on-scene time.
+      - name: has_call_to_arrival
+        data_type: boolean
+        description: >
+          Coverage: received and on-scene time both exist, regardless of their
+          order. Coverage = share of calls where this is true.
+        data_tests:
+          - not_null
+      - name: has_dispatch_to_arrival
+        data_type: boolean
+        description: "Coverage: dispatch and on-scene time both exist, regardless of their order."
+        data_tests:
+          - not_null
+      - name: is_call_to_arrival_order_valid
+        data_type: boolean
+        description: From Silver. true = on scene not before received; false = broken order; NULL = a time is missing.
+      - name: is_dispatch_to_arrival_order_valid
+        data_type: boolean
+        description: From Silver. true = on scene not before dispatch; false = broken order; NULL = a time is missing.
+      - name: call_to_arrival_s
+        data_type: integer
+        description: >
+          Call to arrival = on scene − received, in whole seconds, rounded to the
+          nearest second. Set only when both times exist and the order is valid;
+          otherwise NULL. Never negative.
+      - name: dispatch_to_arrival_s
+        data_type: integer
+        description: >
+          Dispatch to arrival = on scene − dispatch, in whole seconds, rounded to
+          the nearest second. Set only when both times exist and the order is
+          valid; otherwise NULL. Never negative.
+      - name: is_private_unit
+        data_type: boolean
+        description: First unit is a private ambulance company (unit_type = PRIVATE); included in response times.
+
+  - name: fct_police_call
+    description: >
+      Police call fact: one row per cad_number from silver.police_call (times of
+      the first unit). Joins dim_time on hour_utc, dim_area on area, dim_service
+      on department + service_source_value. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: cad_number
+        data_type: text
+        description: Key, one row per call.
+        data_tests:
+          - not_null
+          - unique
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: Received time truncated to the UTC hour; key to dim_time.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_time')
+                field: hour_utc
+      - name: area
+        data_type: text
+        description: Key to dim_area.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_area')
+                field: area
+      - name: department
+        data_type: text
+        description: Always "Police"; with service_source_value the key to dim_service.
+        data_tests:
+          - not_null
+      - name: service_source_value
+        data_type: text
+        description: Agency from Silver; with department the key to dim_service.
+        data_tests:
+          - not_null
+      - name: onview_flag
+        data_type: text
+        description: >
+          As delivered. N = 911 call, Y = officer-initiated, HSOC = 311 referral.
+        data_tests:
+          - not_null
+      - name: is_demand_call
+        data_type: boolean
+        description: >
+          Police demand = 911 calls (N) and 311/HSOC calls; officer-initiated
+          calls (Y) are not demand.
+        data_tests:
+          - not_null
+      - name: is_911_call
+        data_type: boolean
+        description: >
+          true for 911 calls (onview_flag N). Response times use 911 calls only;
+          HSOC times start at CAD logging and Y calls have no caller wait.
+        data_tests:
+          - not_null
+      - name: is_linked_duplicate
+        data_type: boolean
+        description: >
+          true when the source links this call to another CAD number (dup_cad_number).
+          Links are mostly mutual (28,495 pairs where both calls are flagged); 127,810
+          flagged calls point to a number that is not published in the source. The flag
+          does not mark an original or an extra report and must not be used to count
+          distinct incidents (measured 2026-11-27).
+        data_tests:
+          - not_null
+      - name: received_utc
+        data_type: timestamp with time zone
+      - name: dispatch_utc
+        data_type: timestamp with time zone
+        description: First unit's dispatch time.
+      - name: on_scene_utc
+        data_type: timestamp with time zone
+        description: First unit's on-scene time.
+      - name: has_call_to_arrival
+        data_type: boolean
+        description: >
+          Coverage: received and on-scene time both exist, regardless of their
+          order, for every call (N, Y, HSOC). Response-time coverage in the mart
+          is computed on is_911_call rows only.
+        data_tests:
+          - not_null
+      - name: has_dispatch_to_arrival
+        data_type: boolean
+        description: >
+          Coverage: dispatch and on-scene time both exist, regardless of their
+          order, for every call (N, Y, HSOC). Response-time coverage in the mart
+          is computed on is_911_call rows only.
+        data_tests:
+          - not_null
+      - name: is_call_to_arrival_order_valid
+        data_type: boolean
+        description: From Silver. true = on scene not before received; false = broken order; NULL = a time is missing.
+      - name: is_dispatch_to_arrival_order_valid
+        data_type: boolean
+        description: From Silver. true = on scene not before dispatch; false = broken order; NULL = a time is missing.
+      - name: call_to_arrival_s
+        data_type: integer
+        description: >
+          Call to arrival = on scene − received, in whole seconds, rounded to the
+          nearest second. Set only for 911 calls with both times present and valid
+          order; otherwise NULL. Never negative.
+      - name: dispatch_to_arrival_s
+        data_type: integer
+        description: >
+          Dispatch to arrival = on scene − dispatch, in whole seconds, rounded to
+          the nearest second. Set only for 911 calls with both times present and
+          valid order; otherwise NULL. Never negative.
