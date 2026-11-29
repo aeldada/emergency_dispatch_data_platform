@@ -7,6 +7,7 @@
 --   *_s              = duration in whole seconds, rounded to the nearest second;
 --                      set only when both timestamps exist AND the order is valid,
 --                      otherwise NULL
+--   is_zero_*        = true when the duration is set and equals 0 s; never NULL
 
 select
     call_number::text                                          as call_number,
@@ -39,6 +40,16 @@ select
          then round(extract(epoch from on_scene_utc - dispatch_utc))::integer
     end                                                        as dispatch_to_arrival_s,
 
-    is_private_unit::boolean                                   as is_private_unit
+    is_private_unit::boolean                                   as is_private_unit,
+
+    -- zero-second durations: true when the duration is set and equals 0 s
+    coalesce(
+      case when is_call_to_arrival_order_valid is true
+           then round(extract(epoch from on_scene_utc - received_utc))::integer end = 0,
+      false)::boolean                                          as is_zero_call_to_arrival,
+    coalesce(
+      case when is_dispatch_to_arrival_order_valid is true
+           then round(extract(epoch from on_scene_utc - dispatch_utc))::integer end = 0,
+      false)::boolean                                          as is_zero_dispatch_to_arrival
 
 from {{ ref('fire_ems_call') }}

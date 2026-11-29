@@ -10,6 +10,8 @@
 --   *_s              = duration in whole seconds, rounded to the nearest second;
 --                      set only for 911 calls with both timestamps present AND valid
 --                      order, otherwise NULL
+--   priority_final   = final priority from Silver (A, B, C, I, Other)
+--   is_zero_*        = true when the duration is set and equals 0 s; never NULL
 
 select
     cad_number::text                                           as cad_number,
@@ -46,6 +48,19 @@ select
     end                                                        as call_to_arrival_s,
     case when onview_flag = 'N' and is_dispatch_to_arrival_order_valid is true
          then round(extract(epoch from on_scene_utc - dispatch_utc))::integer
-    end                                                        as dispatch_to_arrival_s
+    end                                                        as dispatch_to_arrival_s,
+
+    -- priority (from Silver: A, B, C, I or Other; never NULL there)
+    priority_final::text                                       as priority_final,
+
+    -- zero-second durations: true when the duration is set and equals 0 s
+    coalesce(
+      case when onview_flag = 'N' and is_call_to_arrival_order_valid is true
+           then round(extract(epoch from on_scene_utc - received_utc))::integer end = 0,
+      false)::boolean                                          as is_zero_call_to_arrival,
+    coalesce(
+      case when onview_flag = 'N' and is_dispatch_to_arrival_order_valid is true
+           then round(extract(epoch from on_scene_utc - dispatch_utc))::integer end = 0,
+      false)::boolean                                          as is_zero_dispatch_to_arrival
 
 from {{ ref('police_call') }}

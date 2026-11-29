@@ -18,6 +18,7 @@ models:
       +materialized: table      # full rebuild on every run
     marts:
       +schema: marts
+      +materialized: table      # full rebuild on every run
     quarantine:
       +schema: quarantine
       +materialized: table      # full rebuild on every run

@@ -178,6 +178,22 @@ models:
       - name: is_private_unit
         data_type: boolean
         description: First unit is a private ambulance company (unit_type = PRIVATE); included in response times.
+      - name: is_zero_call_to_arrival
+        data_type: boolean
+        description: >
+          True when call_to_arrival_s is set and equals 0 seconds (received and
+          on-scene time identical); false otherwise, never NULL. Zero durations are
+          valid by the order rule but are not real travel times, so marts can report
+          medians with and without them.
+        data_tests:
+          - not_null
+      - name: is_zero_dispatch_to_arrival
+        data_type: boolean
+        description: >
+          True when dispatch_to_arrival_s is set and equals 0 seconds; false
+          otherwise, never NULL. Same purpose as is_zero_call_to_arrival.
+        data_tests:
+          - not_null
 
   - name: fct_police_call
     description: >
@@ -294,3 +310,31 @@ models:
           Dispatch to arrival = on scene − dispatch, in whole seconds, rounded to
           the nearest second. Set only for 911 calls with both times present and
           valid order; otherwise NULL. Never negative.
+      - name: priority_final
+        data_type: text
+        description: >
+          Final call priority from Silver (A, B, C, I, Other). Carried so response
+          times can be reported by priority; low-priority calls often have
+          dispatch and on-scene recorded at the same second.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['A', 'B', 'C', 'I', 'Other']
+      - name: is_zero_call_to_arrival
+        data_type: boolean
+        description: >
+          True when call_to_arrival_s is set (only for 911 calls) and equals 0
+          seconds (received and on-scene time identical); false otherwise, never
+          NULL. Zero durations are valid by the order rule but are not real travel
+          times, so marts can report medians with and without them.
+        data_tests:
+          - not_null
+      - name: is_zero_dispatch_to_arrival
+        data_type: boolean
+        description: >
+          True when dispatch_to_arrival_s is set (only for 911 calls) and equals 0
+          seconds; false otherwise, never NULL. Same purpose as
+          is_zero_call_to_arrival.
+        data_tests:
+          - not_null
