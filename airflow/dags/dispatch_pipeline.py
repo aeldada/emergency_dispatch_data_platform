@@ -1,7 +1,7 @@
 """Daily dispatch pipeline.
 
-Fetches new fire/EMS and police calls from the DataSF API into the S3 Bronze bucket
-(both sources in parallel) and loads the new S3 files into the local Postgres warehouse.
+Fetches new fire/EMS and police calls from the DataSF API and the weather history and
+forecast from Open-Meteo into the S3 Bronze bucket (all four sources in parallel) and loads the new S3 files into the local Postgres warehouse.
 Then it runs the Bronze checks (tests that read only the raw Bronze tables), and finally
 one full dbt build: seeds, Silver, quarantine, Gold and marts with all their tests,
 in dependency order.
@@ -46,10 +46,21 @@ with DAG(
 
     ingest_fire_ems = step("ingest_fire_ems", f"{PY} -m src.bronze.ingest --source fire_ems")
     ingest_police = step("ingest_police", f"{PY} -m src.bronze.ingest --source police")
+    ingest_weather_history = step(
+        "ingest_weather_history", f"{PY} -m src.bronze.weather_ingest --source weather_history"
+    )
+    ingest_weather_forecast = step(
+        "ingest_weather_forecast", f"{PY} -m src.bronze.weather_ingest --source weather_forecast"
+    )
     load_to_postgres = step("load_to_postgres", f"{PY} -m src.localwarehouse.load_s3_to_postgres")
     dbt_bronze_checks = step(
         "dbt_bronze_checks", f"{DBT} test {DBT_DIRS} --select {BRONZE_CHECKS_ARG}"
     )
     dbt_build = step("dbt_build", f"{DBT} build {DBT_DIRS} --exclude {BRONZE_CHECKS_ARG}")
 
-    [ingest_fire_ems, ingest_police] >> load_to_postgres >> dbt_bronze_checks >> dbt_build
+    (
+        [ingest_fire_ems, ingest_police, ingest_weather_history, ingest_weather_forecast]
+        >> load_to_postgres
+        >> dbt_bronze_checks
+        >> dbt_build
+    )

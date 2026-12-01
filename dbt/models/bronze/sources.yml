@@ -29,13 +29,44 @@ sources:
           - name: loaded_at
             description: Time the row was loaded into Postgres.
 
+      - name: weather_history_raw
+        description: >
+          Open-Meteo history (archive API, Best Match model), one row per hour per download.
+          Every download is kept: the yearly backfill files and the daily re-reads of the
+          last overlap_days days. Silver keeps the newest download per hour.
+        columns:
+          - name: record
+            description: >
+              One hour as JSON: hour_utc, precipitation, wind_gusts_10m, temperature_2m,
+              wind_speed_10m, fetched_at_utc, grid_latitude, grid_longitude, grid_elevation, run_id.
+          - name: source_file
+            description: S3 key relative to raw/, e.g. weather_history/backfill/run_20261201T1056Z/year=2015.json.
+          - name: file_row
+            description: 1-based position of the record in its file's JSON array.
+          - name: loaded_at
+            description: Time the row was loaded into Postgres.
+
+      - name: weather_forecast_raw
+        description: >
+          Open-Meteo forecast (forecast API, Best Match model), one row per forecast hour per
+          download; each download covers the next 7 days. Every download is kept.
+        columns:
+          - name: record
+            description: One forecast hour as JSON, same fields as weather_history_raw.
+          - name: source_file
+            description: S3 key relative to raw/, e.g. weather_forecast/load_date=2026-12-01/run_20261201T1104Z/page_0001.json.
+          - name: file_row
+            description: 1-based position of the record in its file's JSON array.
+          - name: loaded_at
+            description: Time the row was loaded into Postgres.
+
       - name: loaded_files
         description: Load ledger, one row per loaded S3 file; the loader skips a file whose ETag is unchanged.
         columns:
           - name: source_file
             description: S3 key relative to raw/ (primary key).
           - name: source
-            description: Source name (fire_ems or police).
+            description: Source name (fire_ems, police, weather_history or weather_forecast).
           - name: s3_etag
             description: ETag of the S3 object when it was loaded.
           - name: row_count

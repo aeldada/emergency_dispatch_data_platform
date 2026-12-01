@@ -36,3 +36,4 @@ vars:
   response_time_min_sample: 30          # small-sample flag threshold on n_used (mart_response_time)
   outlook_training_years: 2              # latest complete calendar years averaged (mart_outlook_hourly)
   outlook_horizon_days: 7                # outlook days after today; dim_time extends to 23:00 local on the last one
+  weather_overlap_days: 7                # = weather.overlap_days in config/config.yaml (history re-read window, days)

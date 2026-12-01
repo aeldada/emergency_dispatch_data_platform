@@ -27,15 +27,19 @@ datasets:
     date_column: "received_datetime"
     backfill_start: "2014-12"
 
-# Weather: enabled in Phase 2 (C3 Open-Meteo client)
-# weather:
-#   # Source: Open-Meteo (history + forecast), CC BY 4.0 (rule W08)
-#   history_url: https://archive-api.open-meteo.com/v1/archive
-#   forecast_url: https://api.open-meteo.com/v1/forecast
-#   latitude:  37.7749
-#   longitude: -122.4194
-#   timezone: "GMT"     # API parameter; GMT = UTC (+00:00, no DST). Rule W01
-#   overlap_days: 7     # past hours may be revised (ERA5 delay). Rule W03
+# Weather: Open-Meteo history + forecast (src/bronze/weather_ingest.py)
+weather:
+  # Source: Open-Meteo (history + forecast), CC BY 4.0 (rule W08)
+  # Default model (Best Match): no "models" parameter is sent.
+  history_url: https://archive-api.open-meteo.com/v1/archive
+  forecast_url: https://api.open-meteo.com/v1/forecast
+  latitude:  37.7749
+  longitude: -122.4194
+  timezone: "GMT"     # API parameter; GMT = UTC (+00:00, no DST). Rule W01
+  overlap_days: 7     # past hours may be revised (ERA5 delay). Rule W03
+  hourly_variables: [precipitation, wind_gusts_10m, temperature_2m, wind_speed_10m]
+  backfill_start_year: 2015   # history backfill: one request per year, this year → current year
+  forecast_days: 7            # forecast: next 7 days on every run
 
 aws:
   bucket: "sf-dispatch-bronze-323258891958"
