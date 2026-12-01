@@ -34,3 +34,5 @@ vars:
   valid_battalions: ['B01','B02','B03','B04','B05','B06','B07','B08','B09','B10']
   police_priorities: ['A','B','C','I']
   response_time_min_sample: 30          # small-sample flag threshold on n_used (mart_response_time)
+  outlook_training_years: 2              # latest complete calendar years averaged (mart_outlook_hourly)
+  outlook_horizon_days: 7                # outlook days after today; dim_time extends to 23:00 local on the last one

@@ -45,9 +45,11 @@ models:
   - name: dim_time
     description: >
       Time dimension: one row per UTC hour, no gaps, from local midnight of
-      silver_start_date (2015-01-01 08:00 UTC) to the hour of the latest
-      received call in Silver. Hours without calls are included. Local values in
-      America/Los_Angeles. Contract enforced.
+      silver_start_date (2015-01-01 08:00 UTC) to the later of the hour of the
+      latest received call in Silver and 23:00 local on today's San Francisco
+      date + outlook_horizon_days (today = build date). Hours without calls are
+      included; hours after the latest call hour are marked is_future. Local
+      values in America/Los_Angeles. Contract enforced.
     config:
       contract:
         enforced: true
@@ -91,6 +93,14 @@ models:
           True for both UTC hours that map to the same local hour on the November
           clock-change day. Hourly weather joins skip these hours. Only a
           marker: how calls in this hour are corrected is still open.
+        data_tests:
+          - not_null
+      - name: is_future
+        data_type: boolean
+        description: >
+          False up to and including the hour of the latest received call in
+          Silver; true after it (hours that exist only for the outlook). Depends
+          on the build date.
         data_tests:
           - not_null
 
