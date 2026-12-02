@@ -1,0 +1,10 @@
+department,service_name,source_value
+Fire/EMS,Fire,Fire
+Fire/EMS,EMS,EMS
+Fire/EMS,Traffic Collision,Traffic Collision
+Fire/EMS,Other,Other
+Fire/EMS,Unmapped,Unmapped
+Police,Police,Police
+Police,MTA,Municipal Transportation Agency
+Police,HEART,HEART
+Police,Sheriff,Sheriff

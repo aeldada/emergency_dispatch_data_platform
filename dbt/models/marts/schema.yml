@@ -1,0 +1,99 @@
+version: 2
+
+models:
+  - name: mart_demand_hourly
+    description: >
+      Hourly demand per service and area, 2015 onwards. One row per UTC hour ×
+      department × service × area that has at least one call of any kind (sparse:
+      no zero rows). demand_calls: fire/EMS = all calls; police = 911 calls plus
+      311/HSOC calls. calls_911, calls_hsoc, calls_officer_initiated: police only;
+      NULL on fire/EMS rows (not applicable). A police row can have demand_calls = 0
+      when it only has officer-initiated calls: sum the counts or filter
+      demand_calls > 0, never count rows.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: >
+          The hour in UTC and the time key of the mart (unique together with
+          department, service_source_value and area, also on the November
+          clock-change day). Links to dim_time.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_time')
+                field: hour_utc
+      - name: hour_local
+        data_type: timestamp without time zone
+        description: >
+          San Francisco local date and hour, for display and chart axes only. Not
+          unique on the November clock-change day, when two UTC hours share one
+          local hour; use hour_utc as the key.
+      - name: date_local
+        data_type: date
+      - name: weekday
+        data_type: text
+      - name: weekday_number
+        data_type: integer
+      - name: hour_of_day
+        data_type: integer
+      - name: hour_of_week
+        data_type: integer
+        description: >
+          Hour within the local week, 0 = Monday 00:00 to 167 = Sunday 23:00.
+          Candidate slot for the weekly baseline.
+      - name: month
+        data_type: integer
+      - name: year
+        data_type: integer
+      - name: is_repeated_fallback_hour
+        data_type: boolean
+        description: >
+          True for both UTC hours that share one local hour on the November
+          clock-change day; hourly weather joins skip these hours.
+      - name: department
+        data_type: text
+        data_tests:
+          - not_null
+      - name: service_source_value
+        data_type: text
+        description: >
+          The service exactly as the source delivers it (fire/EMS service class or
+          police agency); join value to dim_service together with department. Use
+          service_name for display.
+        data_tests:
+          - not_null
+      - name: service_name
+        data_type: text
+        data_tests:
+          - not_null
+      - name: area
+        data_type: text
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_area')
+                field: area
+      - name: demand_calls
+        data_type: integer
+        description: >
+          Demand calls in this hour, service and area. Fire/EMS = all calls;
+          police = 911 calls plus 311/HSOC calls. Can be 0 on a police row that
+          only has officer-initiated calls.
+        data_tests:
+          - not_null
+      - name: calls_911
+        data_type: integer
+        description: Police 911 calls. NULL on fire/EMS rows (not applicable).
+      - name: calls_hsoc
+        data_type: integer
+        description: Police 311/HSOC calls. NULL on fire/EMS rows (not applicable).
+      - name: calls_officer_initiated
+        data_type: integer
+        description: >
+          Police officer-initiated calls; not demand. NULL on fire/EMS rows
+          (not applicable).

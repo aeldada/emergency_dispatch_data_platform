@@ -1,0 +1,74 @@
+version: 2
+
+seeds:
+  - name: call_type_class
+    description: >
+      Fire/EMS call_type -> service class. Classes Fire, EMS,
+      Traffic Collision, Other; types without a confirmed class are "Unmapped"
+      and are reworked later by editing this CSV. Rows approved by the owner
+      2026-11-26. Source: name-based classification of the 2025 call types,
+      plus the agreed service rules.
+    config:
+      column_types:
+        call_type: text
+        service_class: text
+    columns:
+      - name: call_type
+        description: Fire/EMS call_type exactly as delivered by the source.
+        data_tests:
+          - not_null  
+          - unique       
+      - name: service_class
+        description: Service class for the dashboard.
+        data_tests:
+          - not_null
+          - accepted_values:  
+              arguments:
+                values: ['Fire', 'EMS', 'Traffic Collision', 'Other', 'Unmapped']
+
+  - name: area
+    description: >
+      Fixed list of the 41 San Francisco analysis neighbourhoods plus "Unknown"
+      (decided 2026-11-27). Names copied exactly from the Silver data, where
+      fire/EMS and police use the same spelling for all 42. A new or misspelled
+      name in Silver fails the test every_silver_area_in_area_seed; a person
+      then decides whether to add it here.
+    config:
+      column_types:
+        area: text
+    columns:
+      - name: area
+        description: Neighbourhood name exactly as in Silver; "Unknown" = missing in the source.
+        data_tests:
+          - not_null
+          - unique
+
+  - name: service
+    description: >
+      Fixed list of services (decided 2026-11-27): five fire/EMS service classes
+      (from call_type_class, including "Unmapped") and four police agencies.
+      Key = department + source_value. source_value is the exact Silver value the
+      facts join on; service_name is the label shown to readers (e.g. "MTA").
+    config:
+      column_types:
+        department: text
+        service_name: text
+        source_value: text
+    columns:
+      - name: department
+        description: Fire/EMS or Police.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Fire/EMS', 'Police']
+      - name: service_name
+        description: Label for the dashboard.
+        data_tests:
+          - not_null
+      - name: source_value
+        description: >
+          Exact Silver value: fire_ems_call.service_class for Fire/EMS,
+          police_call.agency for Police.
+        data_tests:
+          - not_null
