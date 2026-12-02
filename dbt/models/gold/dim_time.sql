@@ -1,6 +1,9 @@
 -- One row per UTC hour, with no gaps, from the start of the Silver period to the
--- hour of the latest received call in Silver (fire/EMS or police). Hours with no
--- calls are included: the baseline and zero-fill need them.
+-- later of: the hour of the latest received call in Silver (fire/EMS or police), and
+-- 23:00 local on [today's San Francisco date + outlook_horizon_days] (today = the
+-- build date in the source time zone). Hours with no calls are included: the baseline
+-- and zero-fill need them; the hours after the latest call hold the outlook.
+-- is_future: false up to and including the latest call hour, true after it.
 -- Local values use the source time zone (America/Los_Angeles).
 
 with bounds as (
@@ -12,7 +15,21 @@ with bounds as (
             select received_utc from {{ ref('fire_ems_call') }}
             union all
             select received_utc from {{ ref('police_call') }}
-        ) c) as end_utc
+        ) c) as latest_call_utc,
+        -- 23:00 local on the last outlook day, converted to UTC
+        (((now() at time zone '{{ var("source_timezone") }}')::date
+          + {{ var("outlook_horizon_days") }})::timestamp + interval '23 hours')
+          at time zone '{{ var("source_timezone") }}' as outlook_end_utc
+
+),
+
+span as (
+
+    select
+        start_utc,
+        date_trunc('hour', latest_call_utc at time zone 'UTC') at time zone 'UTC' as latest_call_hour_utc,
+        greatest(latest_call_utc, outlook_end_utc) as end_utc
+    from bounds
 
 ),
 
@@ -25,7 +42,7 @@ hours as (
         date_trunc('hour', end_utc   at time zone 'UTC') at time zone 'UTC',
         interval '1 hour'
     ) as hour_utc
-    from bounds
+    from span
 
 ),
 
@@ -33,7 +50,8 @@ local as (
 
     select
         hour_utc,
-        hour_utc at time zone '{{ var("source_timezone") }}' as hour_local
+        hour_utc at time zone '{{ var("source_timezone") }}' as hour_local,
+        hour_utc > (select latest_call_hour_utc from span) as is_future
     from hours
 
 )
@@ -53,5 +71,6 @@ select
     extract(year from hour_local)::integer                      as year,
     -- true for both UTC hours that share one local hour on the November
     -- clock-change day (local 01:00 appears twice). Marks only; correcting these calls is still open.
-    (count(*) over (partition by hour_local) > 1)::boolean      as is_repeated_fallback_hour
+    (count(*) over (partition by hour_local) > 1)::boolean      as is_repeated_fallback_hour,
+    is_future::boolean                                          as is_future        -- true after the latest call hour
 from local

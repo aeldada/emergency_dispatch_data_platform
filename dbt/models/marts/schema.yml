@@ -241,3 +241,71 @@ models:
         description: >
           true when d2a_n_used is below var response_time_min_sample (30): median and
           p90 rest on few calls.
+
+  - name: mart_outlook_hourly
+    description: >
+      Expected demand (demand_calls as in mart_demand_hourly) per hour for the next
+      7 local days, starting tomorrow (var outlook_horizon_days), per service and area,
+      plus a 'Citywide' row per service and hour (sum of the 42 area rows). Method:
+      hour-of-week average over the latest 2 complete calendar years before today's
+      San Francisco year (var outlook_training_years; Dec 2026 → 2024–2025). Each
+      slot (department × service × area × hour_of_week) is the sum of its calls
+      divided by the number of training hours in that slot, hours without calls
+      counting as 0 and a service counted only from its first call onward.
+      expected_calls is a decimal: the expected number of calls in that hour, not a
+      prediction of an exact count. Rebuilt on every run from the build date
+      (as_of_date). Limitations: no seasons, no trend, no weather, no holidays; every
+      week of the year gets the same pattern. Key: hour_utc + department +
+      service_source_value + area. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: Outlook hour in UTC; part of the key. Links to dim_time.
+        data_tests:
+          - not_null
+      - name: hour_local
+        data_type: timestamp without time zone
+        description: San Francisco local hour, for display; not unique on the November clock-change day.
+      - name: date_local
+        data_type: date
+        description: Local date, from as_of_date + 1 to as_of_date + 7.
+      - name: hour_of_week
+        data_type: integer
+        description: 0 = Monday 00:00 local … 167 = Sunday 23:00 local; the slot whose average is used.
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests:
+          - not_null
+      - name: service_source_value
+        data_type: text
+        description: Service as in dim_service.source_value; part of the key.
+        data_tests:
+          - not_null
+      - name: service_name
+        data_type: text
+        description: Service display name from dim_service.
+      - name: area
+        data_type: text
+        description: One of the 42 areas, or 'Citywide' for the sum of the area rows; part of the key.
+        data_tests:
+          - not_null
+      - name: expected_calls
+        data_type: numeric
+        description: >
+          Average demand calls in this hour-of-week slot over the training hours
+          (decimal, not rounded). Never sum Citywide and area rows together.
+        data_tests:
+          - not_null
+      - name: training_start_year
+        data_type: integer
+        description: First local calendar year in the training window.
+      - name: training_end_year
+        data_type: integer
+        description: Last local calendar year in the training window (the year before as_of_date's year).
+      - name: as_of_date
+        data_type: date
+        description: San Francisco local date of the build ("today"); the outlook starts the day after.
