@@ -97,3 +97,147 @@ models:
         description: >
           Police officer-initiated calls; not demand. NULL on fire/EMS rows
           (not applicable).
+
+  - name: mart_response_time
+    description: >
+      How long until help arrives, per month or year, per area or citywide, and per
+      fire/EMS service or police priority (or all of them). Two metrics:
+      call-to-arrival (c2a, call received to first unit on scene) and
+      dispatch-to-arrival (d2a, dispatch to first unit on scene). Fire/EMS = all
+      calls; police = 911 calls only (no split by agency; service is always 'All').
+      Police priorities Other and I count only in All: they are included in the
+      priority 'All' rows but have no rows of their own. Per metric the calls are counted in a chain: n_both (both times exist)
+      = n_invalid_order + n_zero + n_used. Zero-second durations are counted but left
+      out of median and p90, which use only durations above 0 s and are rounded to
+      1 decimal. No row = no calls in
+      that combination. Medians and p90 cannot be added or averaged: never combine
+      them across rows; use the row of the level you need.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police.
+        data_tests:
+          - not_null
+      - name: level
+        data_type: text
+        description: >
+          Grouping of the row: period type, then area or citywide, then service /
+          priority or all. Fire/EMS: month_area_service, month_area_all,
+          month_citywide_service, month_citywide_all and the same for year. Police:
+          the same with priority instead of service. Filter on one level at a time.
+        data_tests:
+          - not_null
+      - name: period_type
+        data_type: text
+        description: month or year.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['month', 'year']
+      - name: period_start
+        data_type: date
+        description: >
+          First day of the month or year, in San Francisco local time (the call's
+          received time converted with var source_timezone).
+        data_tests:
+          - not_null
+      - name: area
+        data_type: text
+        description: Neighbourhood as in dim_area, or 'Citywide' for all areas together.
+        data_tests:
+          - not_null
+      - name: service
+        data_type: text
+        description: >
+          Fire/EMS: the service class exactly as the source delivers it, or 'All' for
+          the department total. Police: always 'All' (no split by agency).
+        data_tests:
+          - not_null
+      - name: service_name
+        data_type: text
+        description: Display label from dim_service; 'All' stays 'All'.
+        data_tests:
+          - not_null
+      - name: priority
+        data_type: text
+        description: >
+          Police only: final priority A, B or C, or 'All' (all 911 calls, including
+          priorities Other and I, which have no rows of their own). Always NULL on fire/EMS rows (not applicable).
+      - name: is_period_complete
+        data_type: boolean
+        description: >
+          true when the last calendar day of the period lies before the local date of
+          the department's latest received call (over all calls of its fact, police
+          of every call kind). It means the source has moved past the period, not
+          proof that every record arrived; late records can still change the figures.
+        data_tests:
+          - not_null
+      - name: n_total
+        data_type: integer
+        description: Calls in this combination (fire/EMS all calls; police 911 calls).
+        data_tests:
+          - not_null
+      - name: c2a_n_both
+        data_type: integer
+        description: Calls with both received and on-scene time, regardless of order.
+      - name: c2a_n_invalid_order
+        data_type: integer
+        description: Calls with both times but on-scene before received (order not valid).
+      - name: c2a_n_zero
+        data_type: integer
+        description: Calls with valid order and a duration of 0 s; counted, not in median/p90.
+      - name: c2a_n_used
+        data_type: integer
+        description: Calls with valid order and a duration above 0 s; the basis of median/p90.
+      - name: c2a_coverage_pct
+        data_type: numeric
+        description: 100 × c2a_n_both / n_total, rounded to 2 decimals.
+      - name: c2a_median_s
+        data_type: numeric
+        description: >
+          Median call-to-arrival in seconds over the used calls (percentile_cont 0.5),
+          rounded to 1 decimal; NULL when c2a_n_used = 0.
+      - name: c2a_p90_s
+        data_type: numeric
+        description: >
+          90th percentile call-to-arrival in seconds over the used calls
+          (percentile_cont 0.9), rounded to 1 decimal; NULL when c2a_n_used = 0.
+      - name: c2a_is_small_sample
+        data_type: boolean
+        description: >
+          true when c2a_n_used is below var response_time_min_sample (30): median and
+          p90 rest on few calls.
+      - name: d2a_n_both
+        data_type: integer
+        description: Calls with both dispatch and on-scene time, regardless of order.
+      - name: d2a_n_invalid_order
+        data_type: integer
+        description: Calls with both times but on-scene before dispatch (order not valid).
+      - name: d2a_n_zero
+        data_type: integer
+        description: Calls with valid order and a duration of 0 s; counted, not in median/p90.
+      - name: d2a_n_used
+        data_type: integer
+        description: Calls with valid order and a duration above 0 s; the basis of median/p90.
+      - name: d2a_coverage_pct
+        data_type: numeric
+        description: 100 × d2a_n_both / n_total, rounded to 2 decimals.
+      - name: d2a_median_s
+        data_type: numeric
+        description: >
+          Median dispatch-to-arrival in seconds over the used calls (percentile_cont
+          0.5), rounded to 1 decimal; NULL when d2a_n_used = 0.
+      - name: d2a_p90_s
+        data_type: numeric
+        description: >
+          90th percentile dispatch-to-arrival in seconds over the used calls
+          (percentile_cont 0.9), rounded to 1 decimal; NULL when d2a_n_used = 0.
+      - name: d2a_is_small_sample
+        data_type: boolean
+        description: >
+          true when d2a_n_used is below var response_time_min_sample (30): median and
+          p90 rest on few calls.

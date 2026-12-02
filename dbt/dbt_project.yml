@@ -33,3 +33,4 @@ vars:
   source_timezone: 'America/Los_Angeles'  # source timestamps are San Francisco local time
   valid_battalions: ['B01','B02','B03','B04','B05','B06','B07','B08','B09','B10']
   police_priorities: ['A','B','C','I']
+  response_time_min_sample: 30          # small-sample flag threshold on n_used (mart_response_time)
