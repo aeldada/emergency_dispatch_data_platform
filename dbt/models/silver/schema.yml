@@ -246,3 +246,131 @@ models:
         description: First unit's flag. true = received and on scene present and in order; false = on scene earlier than received; NULL = a time is missing. Gold computes call-to-arrival time only when true.
       - name: is_dispatch_to_arrival_order_valid
         description: First unit's flag. true = dispatch and on scene present and in order; false = on scene earlier than dispatch; NULL = a time is missing. Gold computes dispatch-to-arrival time only when true.
+
+  - name: weather_history_hour
+    description: >
+      One row per UTC hour (key hour_utc) of Open-Meteo history (Best Match model) for the
+      San Francisco grid point, from 2015-01-01 00:00 UTC up to the last saved hour (the
+      history watermark). Built from bronze.weather_history_raw: the newest download of each
+      hour wins (latest fetched_at_utc, then the Bronze row loaded last, as D-54). Missing or
+      out-of-range values fail a test; they are never filled or clipped. Full rebuild on every run.
+    columns:
+      - name: hour_utc
+        description: Start of the hour, UTC. Primary key.
+        data_tests: [not_null, unique]
+      - name: hour_local
+        description: Same hour in San Francisco local time (var source_timezone). On the November change day two UTC hours share one local hour.
+        data_tests: [not_null]
+      - name: precipitation_mm
+        description: Precipitation in the hour, mm (sum over the hour as labelled by Open-Meteo).
+      - name: wind_gusts_10m_kmh
+        description: Wind gusts at 10 m, km/h.
+      - name: temperature_2m_c
+        description: Air temperature at 2 m, °C.
+      - name: wind_speed_10m_kmh
+        description: Wind speed at 10 m, km/h.
+      - name: grid_latitude
+        description: Latitude of the grid point Open-Meteo answered for (requested 37.7749).
+        data_tests: [not_null]
+      - name: grid_longitude
+        description: Longitude of the grid point Open-Meteo answered for (requested -122.4194).
+        data_tests: [not_null]
+      - name: grid_elevation_m
+        description: Elevation of the grid point, m.
+        data_tests: [not_null]
+      - name: fetched_at_utc
+        description: When the winning download was fetched (UTC).
+        data_tests: [not_null]
+      - name: run_id
+        description: Ingestion run of the winning download.
+        data_tests: [not_null]
+      - name: is_within_reload_window
+        description: true when the hour can still be re-read by a later daily run, i.e. hour_utc >= newest fetched_at_utc of all history downloads minus weather_overlap_days (7). Values in this window may still change.
+        data_tests: [not_null]
+      - name: source_file
+        description: Bronze file of the winning download (S3 key relative to raw/).
+      - name: file_row
+        description: Position of the hour in that file.
+      - name: bronze_loaded_at
+        description: When that Bronze row was loaded into Postgres.
+
+  - name: weather_forecast_hour
+    description: >
+      One row per forecast download and target hour (key fetched_at_utc + hour_utc), from
+      bronze.weather_forecast_raw. All versions are kept: each daily download forecasts the
+      next 7 days, starting at 00:00 UTC of the fetch day. Full rebuild on every run.
+    columns:
+      - name: fetched_at_utc
+        description: When the forecast was fetched (UTC). Key, with hour_utc.
+        data_tests: [not_null]
+      - name: hour_utc
+        description: Forecast target hour, UTC. Key, with fetched_at_utc.
+        data_tests: [not_null]
+      - name: hour_local
+        description: Target hour in San Francisco local time (var source_timezone).
+        data_tests: [not_null]
+      - name: precipitation_mm
+        description: Forecast precipitation in the hour, mm.
+      - name: wind_gusts_10m_kmh
+        description: Forecast wind gusts at 10 m, km/h.
+      - name: temperature_2m_c
+        description: Forecast air temperature at 2 m, °C.
+      - name: wind_speed_10m_kmh
+        description: Forecast wind speed at 10 m, km/h.
+      - name: grid_latitude
+        description: Latitude of the forecast grid point (differs from the history grid point).
+        data_tests: [not_null]
+      - name: grid_longitude
+        description: Longitude of the forecast grid point.
+        data_tests: [not_null]
+      - name: grid_elevation_m
+        description: Elevation of the forecast grid point, m.
+        data_tests: [not_null]
+      - name: run_id
+        description: Ingestion run of the download.
+        data_tests: [not_null]
+      - name: source_file
+        description: Bronze file (S3 key relative to raw/).
+      - name: file_row
+        description: Position of the hour in that file.
+      - name: bronze_loaded_at
+        description: When the Bronze row was loaded into Postgres.
+
+  - name: weather_history_revisions
+    description: >
+      One row per history download (key source_file; one download = one API call = one file).
+      Each hour in the download is compared with the previous download of the same hour:
+      new hours, re-read hours, and re-read hours whose values changed (precipitation,
+      gusts, temperature, wind speed, any). Shows how much Open-Meteo revises recent hours.
+    columns:
+      - name: source_file
+        description: Bronze file of the download. Primary key.
+        data_tests: [not_null, unique]
+      - name: run_id
+        description: Ingestion run.
+        data_tests: [not_null]
+      - name: fetched_at_utc
+        description: When the download was fetched (UTC).
+        data_tests: [not_null]
+      - name: first_hour_utc
+        description: First hour in the download.
+      - name: last_hour_utc
+        description: Last hour in the download.
+      - name: hours_in_download
+        description: Hours in the download (= hours_new + hours_reread).
+      - name: hours_new
+        description: Hours no earlier download had.
+      - name: hours_reread
+        description: Hours an earlier download already had (= hours_any_changed + hours_unchanged).
+      - name: hours_precipitation_changed
+        description: Re-read hours whose precipitation differs from the previous download.
+      - name: hours_gusts_changed
+        description: Re-read hours whose wind gusts differ from the previous download.
+      - name: hours_temperature_changed
+        description: Re-read hours whose temperature differs from the previous download.
+      - name: hours_wind_speed_changed
+        description: Re-read hours whose wind speed differs from the previous download.
+      - name: hours_any_changed
+        description: Re-read hours where at least one of the four values differs.
+      - name: hours_unchanged
+        description: Re-read hours where all four values are equal.

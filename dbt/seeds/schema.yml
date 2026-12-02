@@ -72,3 +72,141 @@ seeds:
           police_call.agency for Police.
         data_tests:
           - not_null
+
+  - name: weather_rain_class
+    description: >
+      Rain intensity classes used by P20 (5 rows), on hourly precipitation in mm/h.
+      Boundaries and comparison operators copied exactly from p20_rerun.py (thresholds
+      in followup_config.yaml; evidence P20_P28_RESULTS.md). Each bound has its own
+      inclusive flag, so the range join reproduces the code: none = [0, 0],
+      very light = (0, 0.254), light = [0.254, 2.54), moderate = [2.54, 7.62],
+      heavy = (7.62, no upper bound). Decided by the owner 2026-12-01 (D2).
+    config:
+      column_types:
+        rain_class: text
+        lower_mm: numeric
+        upper_mm: numeric
+        lower_is_inclusive: boolean
+        upper_is_inclusive: boolean
+        sort_order: integer
+        source_note: text
+    columns:
+      - name: rain_class
+        description: Class name. Primary key.
+        data_tests: [not_null, unique]
+      - name: lower_mm
+        description: Lower bound, mm/h.
+        data_tests: [not_null]
+      - name: upper_mm
+        description: Upper bound, mm/h; empty for the top class (no upper bound).
+      - name: lower_is_inclusive
+        description: true = value >= lower_mm; false = value > lower_mm.
+        data_tests: [not_null]
+      - name: upper_is_inclusive
+        description: true = value <= upper_mm; false = value < upper_mm; empty when there is no upper bound.
+      - name: sort_order
+        description: Display order, lightest first.
+        data_tests: [not_null, unique]
+      - name: source_note
+        description: Rule as written in the source code and its reference.
+
+  - name: weather_gust_class
+    description: >
+      Wind gust classes (3 rows), km/h, from the NWS San Francisco Bay Area (MTR)
+      criteria for 900 ft and below: below advisory [0, 72.4), advisory [72.4, 93.3),
+      warning [93.3, no upper bound). Exclusive classes: an hour is in exactly one.
+      P21's "advisory" measurement (>= 72.4, incl. warning hours) is expressed in
+      weather_impact.includes_higher_classes, not here (owner decision D1, 2026-12-01).
+    config:
+      column_types:
+        gust_class: text
+        lower_kmh: numeric
+        upper_kmh: numeric
+        lower_is_inclusive: boolean
+        upper_is_inclusive: boolean
+        sort_order: integer
+        source_note: text
+    columns:
+      - name: gust_class
+        description: Class name. Primary key.
+        data_tests: [not_null, unique]
+      - name: lower_kmh
+        description: Lower bound, km/h.
+        data_tests: [not_null]
+      - name: upper_kmh
+        description: Upper bound, km/h; empty for the top class.
+      - name: lower_is_inclusive
+        description: true = value >= lower_kmh; false = value > lower_kmh.
+        data_tests: [not_null]
+      - name: upper_is_inclusive
+        description: true = value <= upper_kmh; false = value < upper_kmh; empty when there is no upper bound.
+      - name: sort_order
+        description: Display order, lowest first.
+        data_tests: [not_null, unique]
+      - name: source_note
+        description: Criterion and its source.
+
+  - name: weather_impact
+    description: >
+      Decided weather effects (D-19, "used" outcomes only), 7 rows: one per target and
+      weather class. Values typed from D-19 / P20_P28_RESULTS.md; never recomputed here
+      (owner decisions G1, G2, 2026-12-01). target_level says what the effect applies to:
+      the Electrical Hazard rows are one call type within service Fire and never
+      represent all Fire calls.
+    config:
+      column_types:
+        target_level: text
+        target_name: text
+        parent_service: text
+        factor: text
+        class: text
+        includes_higher_classes: boolean
+        effect_full_pct: numeric
+        effect_out_of_sample_pct: numeric
+        class_hours_2024_2025: integer
+        source_test: text
+    columns:
+      - name: target_level
+        description: department, service or call_type.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['department', 'service', 'call_type']
+      - name: target_name
+        description: Name at that level (department in dim_service, service name in dim_service, or call_type in call_type_class).
+        data_tests: [not_null]
+      - name: parent_service
+        description: For call_type rows, the service of the call type (from call_type_class); empty otherwise.
+      - name: factor
+        description: rain or gust.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['rain', 'gust']
+      - name: class
+        description: Weather class name in the factor's class seed.
+        data_tests: [not_null]
+      - name: includes_higher_classes
+        description: >
+          true when the test measured this class together with all higher classes.
+          P21 "advisory" = gusts >= 72.4 km/h, incl. the warning hours (68 h in 2024-2025),
+          owner decision D1 (2026-12-01).
+        data_tests: [not_null]
+      - name: effect_full_pct
+        description: Effect over 2024-2025 (baseline and measurement 2024-2025), %.
+        data_tests: [not_null]
+      - name: effect_out_of_sample_pct
+        description: Out-of-sample effect (baseline 2024, measured 2025), %.
+        data_tests: [not_null]
+      - name: class_hours_2024_2025
+        description: Hours in the class in 2024-2025 as measured by P20/P21.
+        data_tests: [not_null]
+      - name: source_test
+        description: P20 (rain, rerun 2026-11-13) or P21 (gusts, V0 2026-11-06).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['P20', 'P21']

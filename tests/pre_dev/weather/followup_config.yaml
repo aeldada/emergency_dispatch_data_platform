@@ -1,0 +1,51 @@
+period:
+  start_year: 2015
+  end_year: 2025
+  oos_baseline_years: [2023, 2024]
+  oos_year: 2025
+  link_years: [2023, 2024, 2025]
+weather:
+  url: https://archive-api.open-meteo.com/v1/archive
+  forecast_url: https://api.open-meteo.com/v1/forecast
+  latitude: 37.7749
+  longitude: -122.4194
+  timezone: GMT
+  local_timezone: America/Los_Angeles
+  variables: [precipitation, temperature_2m, wind_speed_10m, wind_gusts_10m]
+nws:
+  api_url: https://api.weather.gov
+  alerts_active_path: /alerts/active
+  points_path: /points/{lat},{lon}
+  forecast_zone: CAZ006
+  county_zone: CAC075
+  cwa: MTR
+  user_agent_default: SFEmergencyResponseMonitor/0.1 (bootcamp capstone)
+datasets:
+  base_url: https://data.sf.gov/resource/
+  fire: nuek-vuh3
+  police: 2zdj-bwza
+  police_agency: Police
+thresholds:
+  rain_hour_mm: 1.0
+  rain_day_mm: 1.0
+  rain_classes:
+    very_light: [0, 0.254]
+    light: [0.254, 2.54]
+    moderate: [2.54, 7.62]
+    heavy: [7.62, null]
+  gust_advisory_kmh: 72.4
+  gust_warning_kmh: 93.3
+  hot_quantile: 0.95
+  heat_absolute_c: 32.2
+  minimum_hour_units: 50
+  minimum_day_units: 10
+  effect_pct: 5.0
+  same_direction_share: 0.8
+  link_share: 0.01
+  link_time_minutes: 5
+  link_time_share: 0.9
+download:
+  page_size: 50000
+  workers: 4
+  timeout_seconds: 300
+  retries: 4

@@ -1,0 +1,8 @@
+target_level,target_name,parent_service,factor,class,includes_higher_classes,effect_full_pct,effect_out_of_sample_pct,class_hours_2024_2025,source_test
+department,Fire/EMS,,rain,moderate,false,11.8,13.9,127,P20
+service,Traffic Collision,,rain,moderate,false,30.7,34.8,127,P20
+call_type,Electrical Hazard,Fire,rain,very light,false,35.9,31.3,688,P20
+call_type,Electrical Hazard,Fire,rain,light,false,116.6,91.4,769,P20
+call_type,Electrical Hazard,Fire,rain,moderate,false,280.6,677.6,127,P20
+department,Fire/EMS,,gust,advisory,true,22.4,7.8,68,P21
+call_type,Electrical Hazard,Fire,gust,advisory,true,528.3,582.9,68,P21

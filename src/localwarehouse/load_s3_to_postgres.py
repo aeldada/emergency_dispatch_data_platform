@@ -3,6 +3,7 @@
 Source: s3://<aws.bucket>/raw/<source>/**.json, each file one JSON array of records.
 Target: bronze.<source>_raw (record jsonb, source_file, file_row, loaded_at),
         same shape as Snowflake BRONZE.<SOURCE>_RAW.
+Sources: fire_ems, police (DataSF) and weather_history, weather_forecast (Open-Meteo).
 
 Every copy is kept (backfill + daily runs); Silver deduplicates.
 Re-runs use the ledger bronze.loaded_files: a file is skipped only if the
@@ -29,7 +30,7 @@ from src.config import load_config
 
 logger = logging.getLogger(__name__)
 
-SOURCES = ("fire_ems", "police")
+SOURCES = ("fire_ems", "police", "weather_history", "weather_forecast")
 RAW_PREFIX = "raw/"
 
 DDL = """
@@ -42,10 +43,16 @@ CREATE TABLE IF NOT EXISTS bronze.fire_ems_raw (
     loaded_at   timestamptz DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS bronze.police_raw (LIKE bronze.fire_ems_raw INCLUDING DEFAULTS);
+CREATE TABLE IF NOT EXISTS bronze.weather_history_raw  (LIKE bronze.fire_ems_raw INCLUDING DEFAULTS);
+CREATE TABLE IF NOT EXISTS bronze.weather_forecast_raw (LIKE bronze.fire_ems_raw INCLUDING DEFAULTS);
 
 -- per-file delete on reload must not scan the whole table
 CREATE INDEX IF NOT EXISTS fire_ems_raw_source_file_idx ON bronze.fire_ems_raw (source_file);
 CREATE INDEX IF NOT EXISTS police_raw_source_file_idx   ON bronze.police_raw (source_file);
+CREATE INDEX IF NOT EXISTS weather_history_raw_source_file_idx
+    ON bronze.weather_history_raw (source_file);
+CREATE INDEX IF NOT EXISTS weather_forecast_raw_source_file_idx
+    ON bronze.weather_forecast_raw (source_file);
 
 CREATE TABLE IF NOT EXISTS bronze.loaded_files (
     source_file text PRIMARY KEY,
