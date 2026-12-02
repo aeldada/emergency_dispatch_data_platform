@@ -1,0 +1,6 @@
+rain_class,lower_mm,upper_mm,lower_is_inclusive,upper_is_inclusive,sort_order,source_note
+none,0,0,true,true,1,"Exactly 0 mm/h: p20_rerun.py default when no other class matches (precipitation is never negative)"
+very light,0,0.254,false,false,2,"p > 0 and p < 0.254 mm/h (p20_rerun.py rain_class); 2008 NWS San Francisco study class, not in FMH-1"
+light,0.254,2.54,true,false,3,"p >= 0.254 and p < 2.54 mm/h (p20_rerun.py rain_class; FMH-1 light up to 0.10 in/h)"
+moderate,2.54,7.62,true,true,4,"p >= 2.54 and p <= 7.62 mm/h (p20_rerun.py rain_class, V0 boundary kept; FMH-1 0.11-0.30 in/h)"
+heavy,7.62,,false,,5,"p > 7.62 mm/h (p20_rerun.py rain_class; FMH-1 heavy > 0.30 in/h)"

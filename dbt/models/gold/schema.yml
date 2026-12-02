@@ -348,3 +348,148 @@ models:
           is_zero_call_to_arrival.
         data_tests:
           - not_null
+
+  - name: dim_rain_class
+    description: >
+      Rain intensity classes (5 rows), from the seed weather_rain_class. Each bound has
+      its own inclusive flag, reproducing p20_rerun.py exactly (owner decision D2,
+      2026-12-01): none = [0, 0], very light = (0, 0.254), light = [0.254, 2.54),
+      moderate = [2.54, 7.62], heavy = (7.62, -). Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: rain_class
+        data_type: text
+        description: Class name. Primary key.
+        data_tests: [not_null, unique]
+      - name: lower_mm
+        data_type: numeric
+        description: Lower bound, mm/h.
+        data_tests: [not_null]
+      - name: upper_mm
+        data_type: numeric
+        description: Upper bound, mm/h; NULL for the top class.
+      - name: lower_is_inclusive
+        data_type: boolean
+        description: true = value >= lower_mm; false = value > lower_mm.
+        data_tests: [not_null]
+      - name: upper_is_inclusive
+        data_type: boolean
+        description: true = value <= upper_mm; false = value < upper_mm; NULL without an upper bound.
+      - name: sort_order
+        data_type: integer
+        description: Display order, lightest first.
+        data_tests: [not_null, unique]
+      - name: source_note
+        data_type: text
+        description: Rule as written in the source code, and its reference.
+
+  - name: dim_gust_class
+    description: >
+      Wind gust classes (3 rows), from the seed weather_gust_class (NWS MTR criteria,
+      900 ft and below): below advisory [0, 72.4), advisory [72.4, 93.3),
+      warning [93.3, -). Exclusive: every hour is in exactly one class. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: gust_class
+        data_type: text
+        description: Class name. Primary key.
+        data_tests: [not_null, unique]
+      - name: lower_kmh
+        data_type: numeric
+        description: Lower bound, km/h.
+        data_tests: [not_null]
+      - name: upper_kmh
+        data_type: numeric
+        description: Upper bound, km/h; NULL for the top class.
+      - name: lower_is_inclusive
+        data_type: boolean
+        description: true = value >= lower_kmh; false = value > lower_kmh.
+        data_tests: [not_null]
+      - name: upper_is_inclusive
+        data_type: boolean
+        description: true = value <= upper_kmh; false = value < upper_kmh; NULL without an upper bound.
+      - name: sort_order
+        data_type: integer
+        description: Display order, lowest first.
+        data_tests: [not_null, unique]
+      - name: source_note
+        data_type: text
+        description: Criterion and its source.
+
+  - name: fct_weather_hour
+    description: >
+      One row per call hour (hour_utc, key to dim_time) with its weather, from dim_time's
+      first hour (2015-01-01 08:00 UTC = local midnight) up to the latest Silver history
+      hour minus one (the last hour whose h+1 precipitation exists). Precipitation comes
+      from the value labelled h+1, gusts / temperature / wind speed from the value
+      labelled h (D-10, D-21). Classes by range join on dim_rain_class and dim_gust_class.
+      The repeated November local hour is kept and flagged as in dim_time. Grows by the
+      new hours of each daily run. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: Start of the call hour, UTC. Primary key; key to dim_time.
+        data_tests:
+          - not_null
+          - unique
+          - relationships:
+              arguments:
+                to: ref('dim_time')
+                field: hour_utc
+      - name: hour_local
+        data_type: timestamp without time zone
+        description: Same hour in San Francisco local time (from dim_time).
+        data_tests: [not_null]
+      - name: precipitation_mm
+        data_type: numeric
+        description: Precipitation during the call hour [h, h+1), mm = Open-Meteo value labelled h+1.
+        data_tests: [not_null]
+      - name: precipitation_source_hour_utc
+        data_type: timestamp with time zone
+        description: The Silver hour the precipitation was taken from (always hour_utc + 1 hour).
+        data_tests: [not_null]
+      - name: wind_gusts_10m_kmh
+        data_type: numeric
+        description: Wind gusts at 10 m, km/h, value labelled h.
+        data_tests: [not_null]
+      - name: temperature_2m_c
+        data_type: numeric
+        description: Air temperature at 2 m, °C, value labelled h.
+        data_tests: [not_null]
+      - name: wind_speed_10m_kmh
+        data_type: numeric
+        description: Wind speed at 10 m, km/h, value labelled h.
+        data_tests: [not_null]
+      - name: rain_class
+        data_type: text
+        description: Rain class of precipitation_mm; key to dim_rain_class.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_rain_class')
+                field: rain_class
+      - name: gust_class
+        data_type: text
+        description: Gust class of wind_gusts_10m_kmh; key to dim_gust_class.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_gust_class')
+                field: gust_class
+      - name: is_repeated_fallback_hour
+        data_type: boolean
+        description: From dim_time; true for both UTC hours of the repeated local hour on the November clock-change day. Hourly weather analyses skip these hours.
+        data_tests: [not_null]
+      - name: is_within_reload_window
+        data_type: boolean
+        description: true when either source hour (h or h+1) can still be revised by a later daily run (silver.weather_history_hour).
+        data_tests: [not_null]

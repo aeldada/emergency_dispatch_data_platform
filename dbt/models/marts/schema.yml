@@ -309,3 +309,140 @@ models:
       - name: as_of_date
         data_type: date
         description: San Francisco local date of the build ("today"); the outlook starts the day after.
+
+  - name: mart_weather_impact
+    description: >
+      Decided weather effects for the dashboard (owner decisions G1, G2, G4, 2026-12-01):
+      one row per row of the seed weather_impact (7 rows: target × weather class), with the
+      measured class range and sort order from dim_rain_class / dim_gust_class. Values come
+      from the seed only (P20 rain rerun 2026-11-13, P21 gusts V0); nothing is recomputed.
+      target_level must be shown: the Electrical Hazard rows are one call type within
+      service Fire and never represent all Fire calls. Both effects are shown, full
+      2024-2025 and out of sample (baseline 2024, measured 2025). P21 advisory rows were
+      measured as gusts >= 72.4 km/h including warning hours (D1). Recomputed values live
+      in weather_effect_comparison. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: target_level
+        data_type: text
+        description: department, service or call_type. Part of the key.
+        data_tests: [not_null]
+      - name: target_name
+        data_type: text
+        description: Name at that level. Part of the key.
+        data_tests: [not_null]
+      - name: parent_service
+        data_type: text
+        description: Service of a call type (call_type rows only).
+      - name: factor
+        data_type: text
+        description: rain or gust. Part of the key.
+        data_tests: [not_null]
+      - name: class
+        data_type: text
+        description: Weather class. Part of the key.
+        data_tests: [not_null]
+      - name: class_sort_order
+        data_type: integer
+        description: Order of the class within its factor (lightest / lowest first).
+        data_tests: [not_null]
+      - name: includes_higher_classes
+        data_type: boolean
+        description: true when the class was measured together with all higher classes (P21 advisory, D1).
+        data_tests: [not_null]
+      - name: measured_lower
+        data_type: numeric
+        description: Lower bound of the measured range, in unit.
+        data_tests: [not_null]
+      - name: measured_upper
+        data_type: numeric
+        description: Upper bound of the measured range; NULL when there is none (top class, or includes_higher_classes).
+      - name: measured_lower_is_inclusive
+        data_type: boolean
+        description: true = value >= measured_lower; false = value > measured_lower.
+        data_tests: [not_null]
+      - name: measured_upper_is_inclusive
+        data_type: boolean
+        description: true = value <= measured_upper; false = value < measured_upper; NULL without an upper bound.
+      - name: unit
+        data_type: text
+        description: mm/h (rain) or km/h (gusts).
+        data_tests: [not_null]
+      - name: measured_range_label
+        data_type: text
+        description: Range as text, e.g. ">= 2.54 and <= 7.62 mm/h" or ">= 72.4 km/h (incl. warning)".
+        data_tests: [not_null]
+      - name: effect_full_pct
+        data_type: numeric
+        description: Decided effect over 2024-2025, % (seed).
+        data_tests: [not_null]
+      - name: effect_out_of_sample_pct
+        data_type: numeric
+        description: Decided out-of-sample effect (baseline 2024, measured 2025), % (seed).
+        data_tests: [not_null]
+      - name: class_hours_2024_2025
+        data_type: integer
+        description: Hours in the measured range in 2024-2025, as measured by P20/P21 (seed).
+        data_tests: [not_null]
+      - name: source_test
+        data_type: text
+        description: P20 (rain) or P21 (gusts).
+        data_tests: [not_null]
+
+  - name: weather_effect_comparison
+    description: >
+      REPORT ONLY (owner decisions G2b, G3, G4): every row of the seed weather_impact
+      recomputed with the P20/P21 method on pipeline data (Gold call facts +
+      fct_weather_hour), next to the decided seed values. Never feeds mart_weather_impact.
+      Method: local hours 2024-2025 without the repeated November hour; fire/EMS calls
+      per hour incl. zero hours; baseline = mean per weekday + hour + month; effect =
+      (actual/expected in class hours) / (actual/expected in other hours) - 1; full =
+      2024-2025, out of sample = baseline 2024, measured 2025; "used" = >= 5 % both and
+      same sign, testable with >= 50 class hours. Expected differences: cleaned pipeline
+      data vs the 2026-11-10 raw download used by P20/P21. A class-hour difference points
+      to Open-Meteo revisions or the join rule, not to call cleaning (G4).
+    columns:
+      - name: target_level
+        description: department, service or call_type.
+      - name: target_name
+        description: Name at that level.
+      - name: parent_service
+        description: Service of a call type (call_type rows only).
+      - name: factor
+        description: rain or gust.
+      - name: class
+        description: Weather class.
+      - name: includes_higher_classes
+        description: true = measured as this class and all higher ones (P21 advisory, D1).
+      - name: source_test
+        description: P20 or P21.
+      - name: seed_effect_full_pct
+        description: Decided full-period effect, %.
+      - name: recomputed_effect_full_pct
+        description: Recomputed full-period effect, %.
+      - name: effect_full_difference_pct_points
+        description: Recomputed minus decided, percentage points.
+      - name: seed_effect_out_of_sample_pct
+        description: Decided out-of-sample effect, %.
+      - name: recomputed_effect_out_of_sample_pct
+        description: Recomputed out-of-sample effect, %.
+      - name: effect_out_of_sample_difference_pct_points
+        description: Recomputed minus decided, percentage points.
+      - name: seed_outcome
+        description: Outcome of the seed values under the pre-set rule.
+      - name: recomputed_outcome
+        description: Outcome of the recomputed values under the pre-set rule.
+      - name: reference_class_hours_2024_2025
+        description: Class hours measured by P20/P21.
+      - name: recomputed_class_hours_2024_2025
+        description: Class hours on pipeline data.
+      - name: recomputed_class_hours_2025
+        description: Class hours in 2025 (out-of-sample year) on pipeline data.
+      - name: class_hours_difference
+        description: Recomputed minus reference class hours (hours). Read next to the % for small classes.
+      - name: class_hours_difference_pct
+        description: Difference as % of the reference.
+      - name: class_hours_warning
+        description: true when the difference exceeds var weather_class_hours_warning_pct (2 %, provisional, G3). A dbt test warns, never errors.

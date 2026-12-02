@@ -1,0 +1,4 @@
+gust_class,lower_kmh,upper_kmh,lower_is_inclusive,upper_is_inclusive,sort_order,source_note
+below advisory,0,72.4,true,false,1,"Gusts below the NWS San Francisco Bay Area (MTR) Wind Advisory level"
+advisory,72.4,93.3,true,false,2,"NWS MTR Wind Advisory (WI.Y), gusts 45-57 mph (72.4 km/h) at 900 ft and below"
+warning,93.3,,true,,3,"NWS MTR High Wind Warning (HW.W), gusts at least 58 mph (93.3 km/h) at 900 ft and below"
