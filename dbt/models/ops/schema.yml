@@ -1,0 +1,83 @@
+version: 2
+
+models:
+  - name: pipeline_health
+    description: >
+      Pipeline health view (Stage 11, H7): one row per step × source in ops.run_log with the
+      latest attempt (status, times, rows, watermarks, api calls, error), last success,
+      failures and retries, and per data source the load freshness (bronze.loaded_files,
+      warn thresholds from var freshness_warn_after_hours) and the newest event hour.
+    columns:
+      - name: step
+        data_tests: [not_null]
+      - name: source
+        data_tests: [not_null]
+      - name: latest_run_id
+        data_tests: [not_null]
+      - name: status_from
+        description: "'own row', or 'task row' when a metric-only row takes its status from the task's 'all' row."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['own row', 'task row']
+      - name: freshness_status
+        description: pass / warn for the four data sources; NULL for rows of source 'all'.
+
+unit_tests:
+  # T11-15 (owner decision 4): loader per-source rows read their status from the 'all' row
+  - name: pipeline_health_loader_status_comes_from_all_row
+    model: pipeline_health
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: r1, step: load_to_postgres, source: all, attempt: 1, status: success,
+             started_at_utc: '2026-12-02 14:31:00+00', ended_at_utc: '2026-12-02 14:33:00+00', duration_s: 120}
+          - {run_id: r1, step: load_to_postgres, source: fire_ems, attempt: 1, rows_out: 500}
+          - {run_id: r1, step: load_to_postgres, source: police, attempt: 1, rows_out: 700}
+      - input: source('bronze', 'loaded_files')
+        format: sql
+        rows: select null::text as source_file, null::text as source, null::text as s3_etag, null::int as row_count, null::timestamptz as loaded_at where false
+      - input: ref('fire_ems_call')
+        format: sql
+        rows: select null::timestamptz as received_utc where false
+      - input: ref('police_call')
+        format: sql
+        rows: select null::timestamptz as received_utc where false
+      - input: ref('weather_history_hour')
+        format: sql
+        rows: select null::timestamptz as hour_utc where false
+    expect:
+      rows:
+        - {step: load_to_postgres, source: all, latest_status: success, status_from: own row, latest_duration_s: 120, rows_out: null}
+        - {step: load_to_postgres, source: fire_ems, latest_status: success, status_from: task row, latest_duration_s: 120, rows_out: 500}
+        - {step: load_to_postgres, source: police, latest_status: success, status_from: task row, latest_duration_s: 120, rows_out: 700}
+
+  # T11-16: a retry keeps attempt 1; the latest attempt wins; failures and retries counted
+  - name: pipeline_health_latest_attempt_and_retry_counts
+    model: pipeline_health
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: r1, step: ingest_police, source: police, attempt: 1, status: up_for_retry,
+             started_at_utc: '2026-12-02 14:30:00+00', ended_at_utc: '2026-12-02 14:31:00+00', error: 'HTTPError: 503'}
+          - {run_id: r1, step: ingest_police, source: police, attempt: 2, status: success,
+             started_at_utc: '2026-12-02 14:33:00+00', ended_at_utc: '2026-12-02 14:35:00+00', rows_out: 42}
+          - {run_id: r0, step: ingest_police, source: police, attempt: 1, status: failed,
+             started_at_utc: '2026-12-01 14:30:00+00', ended_at_utc: '2026-12-01 14:31:00+00'}
+      - input: source('bronze', 'loaded_files')
+        format: sql
+        rows: select null::text as source_file, null::text as source, null::text as s3_etag, null::int as row_count, null::timestamptz as loaded_at where false
+      - input: ref('fire_ems_call')
+        format: sql
+        rows: select null::timestamptz as received_utc where false
+      - input: ref('police_call')
+        format: sql
+        rows: select null::timestamptz as received_utc where false
+      - input: ref('weather_history_hour')
+        format: sql
+        rows: select null::timestamptz as hour_utc where false
+    expect:
+      rows:
+        - {step: ingest_police, source: police, latest_run_id: r1, latest_attempt: 2, latest_status: success,
+           rows_out: 42, attempts_total: 3, failed_total: 1, retries_total: 1,
+           last_success_at_utc: '2026-12-02 14:35:00+00'}

@@ -25,6 +25,7 @@ class SodaClient:
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
         self.retries = retries
+        self.calls = 0                      # every request sent, retries included (api_calls)
 
     def _get(self, url, params):
         """Send one GET request and return the JSON rows.
@@ -35,6 +36,7 @@ class SodaClient:
         """
         for attempt in range(self.retries + 1):
             try:
+                self.calls += 1
                 response = self._session.get(url, params=params, timeout=self.timeout_s)
 
                 if response.status_code == 403:

@@ -23,8 +23,22 @@ successful run re-reads from (watermark − overlap_days).
 Every task calls the project's own commands from the project virtualenv in the image.
 Runs daily at 14:30 UTC; no catch-up of missed days; one run at a time.
 Created paused: the first run is triggered by hand.
+
+Pipeline health (Stage 11, owner decisions H1-H7, X1-X4, 2026-12-02):
+  * Run log dispatch_pg.ops.run_log, one row per run_id x step x source x attempt
+    (src/ops/run_log.py). Every task has the four run-log callbacks
+    (src/ops/airflow_callbacks.py): they own the attempt row and its status.
+  * Every BashOperator gets PIPELINE_RUN_ID ({{ run_id }}), PIPELINE_ATTEMPT
+    ({{ ti.try_number }}) and PIPELINE_STEP (task_id); the Python steps add their
+    metrics to the same row and write JSON log lines.
+  * The dbt tasks collect their results right after each dbt call, inside the same
+    command (src/ops/dbt_results.py); the task returns dbt's exit code.
+  * dbt_bronze_checks first runs dbt source freshness (warn only; its exit code is
+    ignored), then the Bronze tests.
+  The task graph, trigger rules and leaves are unchanged.
 """
 
+import sys
 from datetime import datetime, timedelta
 
 from airflow.exceptions import AirflowFailException
@@ -39,6 +53,13 @@ PY = "/opt/project-venv/bin/python"
 DBT = "/opt/project-venv/bin/dbt"
 # dbt reads these as options of the subcommand: always place them after it
 DBT_DIRS = f"--project-dir {PROJECT_DIR}/dbt --profiles-dir {PROJECT_DIR}/dbt"
+DBT_TARGET = f"{PROJECT_DIR}/dbt/target"
+
+# The run-log callbacks run in Airflow's own Python: make the repo's src/ importable.
+if PROJECT_DIR not in sys.path:
+    sys.path.insert(0, PROJECT_DIR)
+from src.ops.airflow_callbacks import run_log_callbacks  # noqa: E402
+from src.ops.run_log import ALL  # noqa: E402
 
 # Tests that read only the Bronze tables: run right after the load, and left out of the build.
 BRONZE_CHECKS = [
@@ -49,6 +70,27 @@ BRONZE_CHECKS = [
 BRONZE_CHECKS_ARG = " ".join(BRONZE_CHECKS)
 
 WEATHER_INGEST_TASKS = ["ingest_weather_history", "ingest_weather_forecast"]
+
+
+def collect_dbt_results(kind):
+    """Shell snippet: collect the results of the dbt call that started at $t0.
+    The collector always exits 0, so it never changes the task result (X1)."""
+    return (f"{PY} -m src.ops.dbt_results --kind {kind} --target-path {DBT_TARGET} "
+            f"--started-at $t0")
+
+
+# Freshness first (warn only, exit code ignored), then the Bronze tests; the task returns
+# the exit code of dbt test.
+DBT_BRONZE_CHECKS_COMMAND = (
+    f"t0=$(date +%s); {DBT} source freshness {DBT_DIRS} --select source:bronze; "
+    f"{collect_dbt_results('freshness')}; "
+    f"t0=$(date +%s); {DBT} test {DBT_DIRS} --select {BRONZE_CHECKS_ARG}; rc=$?; "
+    f"{collect_dbt_results('test')}; exit $rc"
+)
+DBT_BUILD_COMMAND = (
+    f"t0=$(date +%s); {DBT} build {DBT_DIRS} --exclude {BRONZE_CHECKS_ARG}; rc=$?; "
+    f"{collect_dbt_results('build')}; exit $rc"
+)
 
 
 def fail_on_weather_ingest_failure():
@@ -74,31 +116,51 @@ with DAG(
     tags=["dispatch"],
 ) as dag:
 
-    def step(task_id, command):
-        return BashOperator(task_id=task_id, bash_command=command, cwd=PROJECT_DIR)
+    def step(task_id, command, source=ALL):
+        """BashOperator with the shared run id, attempt and step, and the run-log callbacks.
 
-    ingest_fire_ems = step("ingest_fire_ems", f"{PY} -m src.bronze.ingest --source fire_ems")
-    ingest_police = step("ingest_police", f"{PY} -m src.bronze.ingest --source police")
+        append_env=True: the variables are added to the container environment (PG_*,
+        AWS_*, ...), not used instead of it.
+        """
+        return BashOperator(
+            task_id=task_id,
+            bash_command=command,
+            cwd=PROJECT_DIR,
+            env={
+                "PIPELINE_RUN_ID": "{{ run_id }}",
+                "PIPELINE_ATTEMPT": "{{ ti.try_number }}",
+                "PIPELINE_STEP": task_id,
+            },
+            append_env=True,
+            **run_log_callbacks(source),
+        )
+
+    ingest_fire_ems = step(
+        "ingest_fire_ems", f"{PY} -m src.bronze.ingest --source fire_ems", "fire_ems"
+    )
+    ingest_police = step("ingest_police", f"{PY} -m src.bronze.ingest --source police", "police")
     ingest_weather_history = step(
-        "ingest_weather_history", f"{PY} -m src.bronze.weather_ingest --source weather_history"
+        "ingest_weather_history", f"{PY} -m src.bronze.weather_ingest --source weather_history",
+        "weather_history",
     )
     ingest_weather_forecast = step(
-        "ingest_weather_forecast", f"{PY} -m src.bronze.weather_ingest --source weather_forecast"
+        "ingest_weather_forecast", f"{PY} -m src.bronze.weather_ingest --source weather_forecast",
+        "weather_forecast",
     )
     weather_gate = EmptyOperator(
         task_id="weather_gate",
         trigger_rule=TriggerRule.ALL_DONE,     # weather result never blocks the load
+        **run_log_callbacks(),                 # with callbacks the gate really runs (one row)
     )
     check_weather_ingest = PythonOperator(
         task_id="check_weather_ingest",
         python_callable=fail_on_weather_ingest_failure,
         trigger_rule=TriggerRule.ONE_FAILED,   # runs only when a weather ingest failed
+        **run_log_callbacks(),
     )
     load_to_postgres = step("load_to_postgres", f"{PY} -m src.localwarehouse.load_s3_to_postgres")
-    dbt_bronze_checks = step(
-        "dbt_bronze_checks", f"{DBT} test {DBT_DIRS} --select {BRONZE_CHECKS_ARG}"
-    )
-    dbt_build = step("dbt_build", f"{DBT} build {DBT_DIRS} --exclude {BRONZE_CHECKS_ARG}")
+    dbt_bronze_checks = step("dbt_bronze_checks", DBT_BRONZE_CHECKS_COMMAND)
+    dbt_build = step("dbt_build", DBT_BUILD_COMMAND)
 
     weather_ingest = [ingest_weather_history, ingest_weather_forecast]
     weather_ingest >> weather_gate

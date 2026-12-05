@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from src.bronze.progress import S3BackfillProgress
 from src.bronze.writer import S3BronzeWriter
 from src.config import load_config
+from src.ops.jsonlog import log_event
+from src.ops.run_log import record_step_metrics, short_error
 from src.soda_client import SodaClient
 from src.watermark import S3WatermarkStore, window_start
 
@@ -80,6 +82,8 @@ def run_incremental(name, ds, client, wm_store, writer, run_id, load_date, old):
     wm_store.write(name, newest)                               # … then the watermark
     print(f"{name}: INCREMENTAL since {since} | pages {pages} | rows {rows} | "
           f"watermark {old} -> {newest} | {key}")
+    return {"rows_in": rows, "rows_out": rows, "watermark_before": old,
+            "watermark_after": newest, "source_run_id": run_id}
 
 
 def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_months):
@@ -95,7 +99,7 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
             key, rows = writer.flush_manifest(f"backfill/month={m}.jsonl")
             print(f"{name}: TEST month {m} | pages {pages} | rows {rows} | {key} "
                   f"| progress/watermark untouched")
-        return
+        return None                                # test scope: no run-log metrics
 
     # Full backfill: resume from progress if a previous run stopped part-way.
     prog = progress.read(name) or {
@@ -109,6 +113,7 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
     prog["run_id"] = run_id
     start = (next_month(prog["last_completed_month"]) if prog["last_completed_month"]
              else ds["backfill_start"])
+    total = 0                                      # rows written by this run
 
     for m in months_from(start, current):
         pages, newest = fetch_and_write(client, writer, ds, month_where(col, m), order,
@@ -118,6 +123,7 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
         prog["last_completed_month"] = m
         prog["newest_loaded_at"] = later(prog["newest_loaded_at"], newest)
         progress.write(name, prog)
+        total += rows
         print(f"{name}: month {m} | pages {pages} | rows {rows}")
 
     # Rows without a call date belong to no month: fetch them once (X06, P17).
@@ -128,6 +134,7 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
         prog["null_dates_completed"] = True
         prog["newest_loaded_at"] = later(prog["newest_loaded_at"], newest)
         progress.write(name, prog)
+        total += rows
         print(f"{name}: undated | pages {pages} | rows {rows}")
 
     # Only now is the full history loaded: write the watermark, mark complete.
@@ -135,6 +142,8 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
     prog["status"] = "complete"
     progress.write(name, prog)
     print(f"{name}: BACKFILL COMPLETE | watermark -> {prog['newest_loaded_at']}")
+    return {"rows_in": total, "rows_out": total, "watermark_before": None,
+            "watermark_after": prog["newest_loaded_at"], "source_run_id": run_id}
 
 
 def main():
@@ -156,11 +165,24 @@ def main():
         if args.source and name != args.source:
             continue
         writer = S3BronzeWriter(bucket, name, run_id, load_date)
-        old = wm_store.read(name)
-        if old is not None and not args.months:
-            run_incremental(name, ds, client, wm_store, writer, run_id, load_date, old)
-        else:
-            run_backfill(name, ds, client, wm_store, progress, writer, run_id, args.months)
+        calls_before = client.calls
+        log_event("ingest_start", f"{name}: ingest started", source=name, source_run_id=run_id)
+        try:
+            old = wm_store.read(name)
+            if old is not None and not args.months:
+                metrics = run_incremental(name, ds, client, wm_store, writer, run_id,
+                                          load_date, old)
+            else:
+                metrics = run_backfill(name, ds, client, wm_store, progress, writer, run_id,
+                                       args.months)
+        except Exception as error:
+            log_event("ingest_failed", f"{name}: ingest failed", level="ERROR", source=name,
+                      source_run_id=run_id, reason=short_error(error))
+            raise
+        if metrics is not None:
+            metrics["api_calls"] = client.calls - calls_before
+            record_step_metrics(name, **metrics)
+            log_event("ingest_summary", f"{name}: ingest done", source=name, **metrics)
 
 
 if __name__ == "__main__":

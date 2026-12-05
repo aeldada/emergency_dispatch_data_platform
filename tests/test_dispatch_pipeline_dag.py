@@ -1,4 +1,5 @@
-"""Tests T10b-01 … T10b-04 for airflow/dags/dispatch_pipeline.py (Stage 10b, weather gate).
+"""Tests T10b-01 … T10b-04 (Stage 10b, weather gate) and T11-30 … T11-33 (Stage 11,
+pipeline health) for airflow/dags/dispatch_pipeline.py.
 
 Two ways to run (owner decision E2, 2026-12-02):
   * host pytest: skipped, Airflow is not installed in the project virtualenv;
@@ -86,9 +87,96 @@ def test_t10b_04_check_weather_ingest_fails_after_a_weather_failure():
         raise AssertionError("check_weather_ingest did not fail")
 
 
+# ---- Stage 11: pipeline health (owner decisions H1-H7, X1-X4, 1-8, 2026-12-02) ----------
+
+SOURCE_BY_TASK = {
+    "ingest_fire_ems": "fire_ems",
+    "ingest_police": "police",
+    "ingest_weather_history": "weather_history",
+    "ingest_weather_forecast": "weather_forecast",
+}
+CALLBACK_KINDS = ("on_execute_callback", "on_success_callback",
+                  "on_retry_callback", "on_failure_callback")
+
+
+def test_t11_30_every_bash_task_gets_run_id_attempt_and_step():
+    from airflow.providers.standard.operators.bash import BashOperator
+
+    dag = load_dag_module().dag
+    bash_tasks = [t for t in dag.tasks if isinstance(t, BashOperator)]
+    assert {t.task_id for t in bash_tasks} == CORE_INGEST | WEATHER_INGEST | {
+        "load_to_postgres", "dbt_bronze_checks", "dbt_build"}
+    for task in bash_tasks:
+        assert task.env == {"PIPELINE_RUN_ID": "{{ run_id }}",
+                            "PIPELINE_ATTEMPT": "{{ ti.try_number }}",
+                            "PIPELINE_STEP": task.task_id}, task.task_id
+        assert task.append_env is True, task.task_id     # keeps PG_*, AWS_* of the container
+
+
+def test_t11_31_run_log_callbacks_on_every_task():
+    dag = load_dag_module().dag                 # the DAG file puts /opt/dispatch on sys.path
+    from src.ops.airflow_callbacks import RunLogCallback
+
+    for task in dag.tasks:
+        for kind in CALLBACK_KINDS:
+            callbacks = getattr(task, kind)
+            assert callbacks and len(callbacks) == 1, (task.task_id, kind)
+            (callback,) = callbacks
+            assert isinstance(callback, RunLogCallback), (task.task_id, kind)
+            assert callback.kind == kind
+            assert callback.source == SOURCE_BY_TASK.get(task.task_id, "all"), task.task_id
+
+
+def test_t11_32_dbt_commands_collect_results_and_keep_dbt_exit_code():
+    module = load_dag_module()
+    dag = module.dag
+    checks = dag.get_task("dbt_bronze_checks").bash_command
+    build = dag.get_task("dbt_build").bash_command
+    # freshness first, then the Bronze tests; build unchanged apart from the collector
+    assert checks.index(" source freshness ") < checks.index(" test ")
+    assert "--select source:bronze" in checks
+    assert f"--select {module.BRONZE_CHECKS_ARG}" in checks
+    assert f"--exclude {module.BRONZE_CHECKS_ARG}" in build
+    assert "--kind freshness" in checks and "--kind test" in checks and "--kind build" in build
+    # Run the shell logic with stubs for dbt and the collector (no dbt, no database):
+    # the task exit code is dbt test's / dbt build's; freshness and collector never change it.
+    stubs = (
+        'dbt_stub() { case "$1" in freshness) return "$FRESH_RC";; '
+        'test) return "$TEST_RC";; build) return "$BUILD_RC";; esac; }; '
+        'py_stub() { echo "collector $*"; return 1; }; '
+    )
+    import subprocess
+
+    def run(command, **rcs):
+        command = (command.replace(module.DBT + " source freshness", "dbt_stub freshness")
+                          .replace(module.DBT + " test", "dbt_stub test")
+                          .replace(module.DBT + " build", "dbt_stub build")
+                          .replace(module.PY, "py_stub"))
+        env = {"FRESH_RC": "0", "TEST_RC": "0", "BUILD_RC": "0", "PATH": "/usr/bin:/bin"}
+        env.update({k: str(v) for k, v in rcs.items()})
+        return subprocess.run(["bash", "-c", stubs + command], env=env,
+                              capture_output=True, text=True)
+
+    assert run(checks).returncode == 0
+    assert run(checks, FRESH_RC=1).returncode == 0      # freshness: exit code ignored
+    assert run(checks, TEST_RC=1).returncode == 1       # bronze test failure fails the task
+    result = run(build, BUILD_RC=2)
+    assert result.returncode == 2                       # dbt's own exit code returned
+    assert "collector -m src.ops.dbt_results --kind build" in result.stdout   # collector ran
+    assert run(build).returncode == 0                   # collector exit 1 ignored
+
+
+def test_t11_33_task_graph_unchanged_by_stage_11():
+    """No new task (decisions 1 and 2): the task set, edges and leaves of T10b-02 hold."""
+    dag = load_dag_module().dag
+    assert len(dag.tasks) == 9
+    leaves = {t.task_id for t in dag.tasks if not t.downstream_list}
+    assert leaves == {"dbt_build", "check_weather_ingest"}
+
+
 if __name__ == "__main__":
     tests = [obj for name, obj in sorted(globals().items())
-             if name.startswith("test_t10b_") and callable(obj)]
+             if name.startswith(("test_t10b_", "test_t11_")) and callable(obj)]
     failed = 0
     for test in tests:
         try:

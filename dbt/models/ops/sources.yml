@@ -1,0 +1,52 @@
+version: 2
+
+sources:
+  - name: ops
+    schema: ops
+    description: >
+      Pipeline operations data written outside dbt (Stage 11, H1). The table is created
+      and written by Python (src/ops/run_log.py) and the Airflow callbacks; dbt only reads it.
+    tables:
+      - name: run_log
+        description: >
+          Run log, one row per Airflow run_id × step × source × attempt (H2). Callbacks own
+          status and timing (H3); pipeline steps add metrics to the same row. Rows are never
+          deleted (X4). A hard-killed task may leave its row 'running' (X2): Airflow's task
+          history is the fallback.
+        columns:
+          - name: run_id
+            description: Airflow run_id (canonical), e.g. scheduled__2026-12-03T14:30:00+00:00.
+            data_tests: [not_null]
+          - name: step
+            description: Airflow task_id.
+            data_tests: [not_null]
+          - name: source
+            description: Data source (fire_ems, police, weather_history, weather_forecast), or 'all' for a task-level row; never NULL.
+            data_tests: [not_null]
+          - name: attempt
+            description: Airflow try_number (1 = first attempt; a retry is a new row).
+            data_tests: [not_null]
+          - name: status
+            description: running, success, up_for_retry or failed (callbacks only). NULL on metric-only rows (loader per source).
+          - name: started_at_utc
+            description: Attempt start (task instance start date).
+          - name: ended_at_utc
+            description: Attempt end, written by the success / retry / failure callback.
+          - name: duration_s
+            description: ended_at_utc − started_at_utc in seconds.
+          - name: rows_in
+            description: Rows received (ingest steps; weather history incl. future hours dropped).
+          - name: rows_out
+            description: Rows written (S3 for ingest, Postgres for the loader, models + seeds for dbt_build).
+          - name: rows_rejected
+            description: dbt_build only, rows in the quarantine models. NULL elsewhere.
+          - name: watermark_before
+            description: Watermark at the start (ingest steps with a watermark).
+          - name: watermark_after
+            description: Watermark written by the step.
+          - name: api_calls
+            description: HTTP requests sent to the source API, retries included (ingest steps).
+          - name: source_run_id
+            description: The ingest step's own run id (YYYYMMDDTHHMMZ), as in the S3 paths and manifests.
+          - name: error
+            description: "Short error ('Type: message', at most 500 characters) of a failed or retried attempt."
