@@ -22,6 +22,9 @@ models:
     quarantine:
       +schema: quarantine
       +materialized: table      # full rebuild on every run
+    ops:
+      +schema: ops
+      +materialized: view       # pipeline health (Stage 11, H7): always current, never a table
 
 seeds:
   emergency_dispatch:
@@ -38,3 +41,5 @@ vars:
   outlook_horizon_days: 7                # outlook days after today; dim_time extends to 23:00 local on the last one
   weather_overlap_days: 7                # = weather.overlap_days in config/config.yaml (history re-read window, days)
   weather_class_hours_warning_pct: 2      # G3 (provisional): warn when recomputed class hours differ from P20/P21 by more than this %
+  # Source freshness warn thresholds in hours (Stage 11, H5) = warn_after in models/bronze/sources.yml
+  freshness_warn_after_hours: {fire_ems: 48, police: 48, weather_history: 24, weather_forecast: 24}

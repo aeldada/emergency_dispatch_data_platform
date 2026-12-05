@@ -36,6 +36,8 @@ import requests
 from src.bronze.progress import S3BackfillProgress
 from src.bronze.writer import S3BronzeWriter
 from src.config import load_config
+from src.ops.jsonlog import log_event
+from src.ops.run_log import record_step_metrics, short_error
 from src.watermark import S3WatermarkStore
 
 HISTORY = "weather_history"
@@ -158,6 +160,7 @@ def run_history_backfill(wcfg, client, writer, progress, wm_store, run_id, now):
     prog["run_id"] = run_id
     manifest = f"run_{run_id}.jsonl"
     calls_before_run = client.calls
+    rows_in = rows_out = 0                  # hours returned / saved by this run
 
     for year in range(wcfg["backfill_start_year"], current_year + 1):
         if year_is_complete(prog["years_saved"].get(str(year)), year, current_year):
@@ -171,6 +174,8 @@ def run_history_backfill(wcfg, client, writer, progress, wm_store, run_id, now):
                                 f"{start}..{end}", api_calls=calls)
         writer.flush_manifest(manifest, clear=False)
         # A year counts as saved only after its file AND the run manifest are in S3.
+        rows_in += len(rows) + dropped
+        rows_out += len(rows)
         prog["years_saved"][str(year)] = {"file": key, "rows": len(rows),
                                           "end_date": end.isoformat(),
                                           "newest_hour_utc": newest_hour(rows)}
@@ -185,6 +190,8 @@ def run_history_backfill(wcfg, client, writer, progress, wm_store, run_id, now):
     progress.write(HISTORY, prog)
     print(f"{HISTORY}: BACKFILL COMPLETE | watermark -> {newest} | "
           f"api_calls this run {client.calls - calls_before_run}")
+    return {"rows_in": rows_in, "rows_out": rows_out, "watermark_before": None,
+            "watermark_after": newest, "source_run_id": run_id}
 
 
 def run_history_incremental(wcfg, client, writer, wm_store, run_id, load_date, old, now):
@@ -201,6 +208,8 @@ def run_history_incremental(wcfg, client, writer, wm_store, run_id, load_date, o
     print(f"{HISTORY}: INCREMENTAL {start}..{now.date()} | rows {n} | "
           f"future hours dropped {dropped} | "
           f"watermark {old} -> {new} | api_calls {calls} | {key}")
+    return {"rows_in": n + dropped, "rows_out": n, "watermark_before": old,
+            "watermark_after": new, "source_run_id": run_id}
 
 
 def run_forecast(wcfg, client, writer, run_id, load_date, now):
@@ -215,6 +224,7 @@ def run_forecast(wcfg, client, writer, run_id, load_date, now):
     key, n = writer.flush_manifest(f"run_{run_id}.jsonl")
     print(f"{FORECAST}: rows {n} | api_calls {calls} | grid "
           f"({payload['latitude']}, {payload['longitude']}, {payload['elevation']} m) | {key}")
+    return {"rows_in": n, "rows_out": n, "source_run_id": run_id}
 
 
 def main():
@@ -230,18 +240,31 @@ def main():
     client = OpenMeteoClient()
     writer = S3BronzeWriter(bucket, args.source, run_id, load_date)
     started = time.monotonic()
+    log_event("ingest_start", f"{args.source}: ingest started", source=args.source,
+              source_run_id=run_id)
 
-    if args.source == FORECAST:
-        run_forecast(wcfg, client, writer, run_id, load_date, now)
-    else:
-        wm_store = S3WatermarkStore(bucket, config["state"]["s3_prefix"])
-        old = wm_store.read(HISTORY)
-        if old is None:
-            progress = S3BackfillProgress(bucket, config["state"]["s3_prefix"])
-            run_history_backfill(wcfg, client, writer, progress, wm_store, run_id, now)
+    try:
+        if args.source == FORECAST:
+            metrics = run_forecast(wcfg, client, writer, run_id, load_date, now)
         else:
-            run_history_incremental(wcfg, client, writer, wm_store, run_id, load_date,
-                                    old, now)
+            wm_store = S3WatermarkStore(bucket, config["state"]["s3_prefix"])
+            old = wm_store.read(HISTORY)
+            if old is None:
+                progress = S3BackfillProgress(bucket, config["state"]["s3_prefix"])
+                metrics = run_history_backfill(wcfg, client, writer, progress, wm_store,
+                                               run_id, now)
+            else:
+                metrics = run_history_incremental(wcfg, client, writer, wm_store, run_id,
+                                                  load_date, old, now)
+    except Exception as error:
+        log_event("ingest_failed", f"{args.source}: ingest failed", level="ERROR",
+                  source=args.source, source_run_id=run_id, api_calls=client.calls,
+                  reason=short_error(error))
+        raise
+    metrics["api_calls"] = client.calls
+    record_step_metrics(args.source, **metrics)
+    log_event("ingest_summary", f"{args.source}: ingest done", source=args.source,
+              duration_s=round(time.monotonic() - started, 1), **metrics)
 
     print(f"{args.source}: run {run_id} | api_calls {client.calls} | "
           f"duration {time.monotonic() - started:.1f}s")

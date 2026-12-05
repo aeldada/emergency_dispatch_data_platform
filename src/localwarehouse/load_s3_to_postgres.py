@@ -27,6 +27,8 @@ from dotenv import load_dotenv
 from psycopg.types.json import Jsonb
 
 from src.config import load_config
+from src.ops.jsonlog import log_event
+from src.ops.run_log import record_step_metrics, short_error
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +169,18 @@ def main(argv=None):
     with pg_connect() as conn:
         ensure_schema(conn)
         for source in sources:
-            load_source(conn, s3, bucket, source)
+            log_event("load_start", f"{source}: load started", source=source)
+            try:
+                summary = load_source(conn, s3, bucket, source)
+            except Exception as error:
+                log_event("load_failed", f"{source}: load failed", level="ERROR",
+                          source=source, reason=short_error(error))
+                raise
+            # per-source metric row; the task status is on the source 'all' row (decision 4A)
+            record_step_metrics(source, rows_out=summary["rows"])
+            log_event("load_summary", f"{source}: load done", source=source,
+                      files=summary["files"], files_loaded=summary["loaded"],
+                      files_skipped=summary["skipped"], rows_out=summary["rows"])
 
 
 if __name__ == "__main__":
