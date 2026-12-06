@@ -11,8 +11,6 @@ AWS_SETUP_MANUAL.md
 docs/
 snowflake/
 logs/
-tests/
-!dbt/tests/
 dbt/target/
 dbt/logs/
 dbt/dbt_packages/
