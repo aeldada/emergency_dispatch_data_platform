@@ -4,7 +4,7 @@ pipeline health) for airflow/dags/dispatch_pipeline.py.
 Two ways to run (owner decision E2, 2026-12-02):
   * host pytest: skipped, Airflow is not installed in the project virtualenv;
   * in the Airflow container, as a plain script (Airflow's Python has no pytest):
-      docker exec dispatch_airflow-airflow-scheduler-1 \\
+      docker compose exec airflow-scheduler \\
           python /opt/dispatch/tests/test_dispatch_pipeline_dag.py
     Prints one line per test and exits non-zero on any failure.
 No network, no database, no DAG run: the DAG file is only imported.
@@ -174,9 +174,32 @@ def test_t11_33_task_graph_unchanged_by_stage_11():
     assert leaves == {"dbt_build", "check_weather_ingest"}
 
 
+EXPECTED_TIMEOUT_MINUTES = {
+    "ingest_police": 20,
+    "ingest_fire_ems": 20,
+    "ingest_weather_history": 5,
+    "ingest_weather_forecast": 5,
+    "load_to_postgres": 15,
+    "dbt_bronze_checks": 10,
+    "dbt_build": 60,
+    "weather_gate": 5,
+    "check_weather_ingest": 5,
+}
+
+
+def test_c11_every_task_has_execution_timeout_and_dag_has_dagrun_timeout():
+    from datetime import timedelta
+
+    dag = load_dag_module().dag
+    assert set(dag.task_ids) == set(EXPECTED_TIMEOUT_MINUTES)
+    for task_id, minutes in EXPECTED_TIMEOUT_MINUTES.items():
+        assert dag.get_task(task_id).execution_timeout == timedelta(minutes=minutes), task_id
+    assert dag.dagrun_timeout == timedelta(hours=3)
+
+
 if __name__ == "__main__":
     tests = [obj for name, obj in sorted(globals().items())
-             if name.startswith(("test_t10b_", "test_t11_")) and callable(obj)]
+             if name.startswith(("test_t10b_", "test_t11_", "test_c11_")) and callable(obj)]
     failed = 0
     for test in tests:
         try:

@@ -71,6 +71,21 @@ BRONZE_CHECKS_ARG = " ".join(BRONZE_CHECKS)
 
 WEATHER_INGEST_TASKS = ["ingest_weather_history", "ingest_weather_forecast"]
 
+# Longest time one attempt of a task may run before Airflow stops it and marks it failed.
+STEP_TIMEOUTS = {
+    "ingest_police": timedelta(minutes=20),
+    "ingest_fire_ems": timedelta(minutes=20),
+    "ingest_weather_history": timedelta(minutes=5),
+    "ingest_weather_forecast": timedelta(minutes=5),
+    "load_to_postgres": timedelta(minutes=15),
+    "dbt_bronze_checks": timedelta(minutes=10),
+    "dbt_build": timedelta(minutes=60),
+}
+# Tasks not listed above (weather_gate, check_weather_ingest).
+DEFAULT_TASK_TIMEOUT = timedelta(minutes=5)
+# Longest time a whole DAG run may last before Airflow marks it failed.
+DAGRUN_TIMEOUT = timedelta(hours=3)
+
 
 def collect_dbt_results(kind):
     """Shell snippet: collect the results of the dbt call that started at $t0.
@@ -112,7 +127,12 @@ with DAG(
     catchup=False,
     max_active_runs=1,
     is_paused_upon_creation=True,
-    default_args={"retries": 1, "retry_delay": timedelta(minutes=2)},
+    dagrun_timeout=DAGRUN_TIMEOUT,
+    default_args={
+        "retries": 1,
+        "retry_delay": timedelta(minutes=2),
+        "execution_timeout": DEFAULT_TASK_TIMEOUT,
+    },
     tags=["dispatch"],
 ) as dag:
 
@@ -132,6 +152,7 @@ with DAG(
                 "PIPELINE_STEP": task_id,
             },
             append_env=True,
+            execution_timeout=STEP_TIMEOUTS[task_id],
             **run_log_callbacks(source),
         )
 

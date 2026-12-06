@@ -3,7 +3,7 @@
 # virtualenv (/opt/project-venv) with the repo's pinned requirements, so the two sets of
 # packages never mix. The build fails if either environment has a dependency conflict.
 #
-# Build context: the repo root (see airflow/docker-compose.yml).
+# Build context: the repo root (see docker-compose.yml).
 FROM apache/airflow:3.0.4
 
 COPY requirements.txt requirements-dbt.txt /tmp/project-requirements/
