@@ -15,7 +15,7 @@ The loader is started from Python with SIGINT restored to the default handler: a
 started as a shell background job (`cmd &`) inherits SIGINT as *ignored* and would not stop.
 
 Run from the repo root:
-  python -m tests.integration.bronze.t2_11_partial_run --source fire_ems --after 5
+  python -m tests.integration.s3_to_postgres.check_interrupted_load_recovers --source fire_ems --after 5
 """
 
 import argparse
@@ -25,7 +25,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from tests.integration.bronze._common import (
+from tests.integration.s3_to_postgres._common import (
     LOADER, REPO_ROOT, SOURCES, log_lines, mark, pg_connect, run_loader, s3_client, s3_keys,
 )
 
@@ -64,7 +64,7 @@ def main():
         raise SystemExit(2)
 
     with tempfile.TemporaryDirectory() as tmp:
-        log = Path(tmp) / "t2_11_run1.log"
+        log = Path(tmp) / "interrupted_run1.log"
         with open(log, "w") as f:
             proc = subprocess.Popen(
                 [*LOADER, "--source", args.source], cwd=REPO_ROOT, stdout=f, stderr=subprocess.STDOUT,
@@ -88,7 +88,7 @@ def main():
           f"-> {mark(bad == 0 and orphans == 0)}")
 
     with tempfile.TemporaryDirectory() as tmp:
-        log = Path(tmp) / "t2_11_run2.log"
+        log = Path(tmp) / "interrupted_run2.log"
         rc2 = run_loader(args.source, log)
         skipped2 = {line.split(" skipped ")[1].split(" (")[0] for line in log_lines(log, "skipped")}
         loaded2 = log_lines(log, "loaded")

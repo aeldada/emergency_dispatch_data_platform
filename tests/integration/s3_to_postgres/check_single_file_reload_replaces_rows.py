@@ -5,16 +5,16 @@ that source and checks: that file reloads, its row count stays the same (no doub
 all other files are skipped. Never run against a production database.
 
 Run from the repo root:
-  python -m tests.integration.bronze.t2_07_single_file_reload                      # police, smallest file
-  python -m tests.integration.bronze.t2_07_single_file_reload --source fire_ems
-  python -m tests.integration.bronze.t2_07_single_file_reload --file police/backfill/undated/page_0001.json
+  python -m tests.integration.s3_to_postgres.check_single_file_reload_replaces_rows                      # police, smallest file
+  python -m tests.integration.s3_to_postgres.check_single_file_reload_replaces_rows --source fire_ems
+  python -m tests.integration.s3_to_postgres.check_single_file_reload_replaces_rows --file police/backfill/undated/page_0001.json
 """
 
 import argparse
 import tempfile
 from pathlib import Path
 
-from tests.integration.bronze._common import SOURCES, log_lines, mark, pg_connect, run_loader
+from tests.integration.s3_to_postgres._common import SOURCES, log_lines, mark, pg_connect, run_loader
 
 
 def file_state(conn, table, source_file):
@@ -44,7 +44,7 @@ def main():
         conn.execute("DELETE FROM bronze.loaded_files WHERE source_file=%s", (source_file,))
 
     with tempfile.TemporaryDirectory() as tmp:
-        log = Path(tmp) / "t2_07.log"
+        log = Path(tmp) / "reload.log"
         rc = run_loader(args.source, log)
         loaded, skipped = log_lines(log, "loaded"), log_lines(log, "skipped")
         for line in loaded + log_lines(log, "summary"):

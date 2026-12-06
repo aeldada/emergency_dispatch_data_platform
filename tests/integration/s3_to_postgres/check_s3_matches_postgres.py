@@ -1,7 +1,7 @@
 """Stage 2 read-only checks: T2-01, T2-02, T2-03, T2-04, T2-05, T2-08, T2-09.
 
 Reads S3 (list + manifests) and Postgres; changes nothing.
-Run from the repo root:  python -m tests.integration.bronze.t2_readonly_checks
+Run from the repo root:  python -m tests.integration.s3_to_postgres.check_s3_matches_postgres
 Exit code 1 if any check fails.
 """
 
@@ -10,12 +10,12 @@ import os
 
 import psycopg
 
-from tests.integration.bronze._common import (
+from tests.integration.s3_to_postgres._common import (
     SERVER_BACKFILL_ROWS, SOURCES, mark, pg_connect, s3_client, s3_keys,
 )
 
 
-def t2_01_password_login():
+def check_password_login():
     """T2-01: login over TCP on PG_HOST:PG_PORT (from the Mac) with PG_PASSWORD works,
     and a wrong password is rejected, so the password is really checked."""
     with pg_connect() as conn:
@@ -106,7 +106,7 @@ def checks_per_source(conn, s3, bucket, src):
 
 def main():
     s3, bucket = s3_client()          # loads .env first
-    ok = t2_01_password_login()
+    ok = check_password_login()
     with pg_connect() as conn:
         for src in SOURCES:
             ok = checks_per_source(conn, s3, bucket, src) and ok

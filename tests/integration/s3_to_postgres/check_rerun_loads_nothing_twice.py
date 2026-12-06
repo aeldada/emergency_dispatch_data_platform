@@ -2,13 +2,13 @@
 
 Precondition: a complete load (every S3 file already in the ledger with its current ETag).
 Runs the real loader for all sources; with that precondition it writes nothing.
-Run from the repo root:  python -m tests.integration.bronze.t2_06_rerun_skips
+Run from the repo root:  python -m tests.integration.s3_to_postgres.check_rerun_loads_nothing_twice
 """
 
 import tempfile
 from pathlib import Path
 
-from tests.integration.bronze._common import log_lines, mark, pg_connect, run_loader
+from tests.integration.s3_to_postgres._common import log_lines, mark, pg_connect, run_loader
 
 
 def counts():
@@ -21,7 +21,7 @@ def counts():
 def main():
     before = counts()
     with tempfile.TemporaryDirectory() as tmp:
-        log = Path(tmp) / "t2_06.log"
+        log = Path(tmp) / "rerun.log"
         rc = run_loader("all", log)
         loaded = log_lines(log, "loaded")
         for line in log_lines(log, "summary"):
