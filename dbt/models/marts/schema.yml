@@ -548,7 +548,7 @@ models:
         description: true when the difference exceeds var weather_class_hours_warning_pct (2 %, provisional, G3). A dbt test warns, never errors.
 
 unit_tests:
-  - name: mart_weather_demand_hourly_fills_zero_hours_skips_fallback_hour_and_starts_at_first_call
+  - name: weather_demand_fills_gaps_skips_fallback
     model: mart_weather_demand_hourly
     given:
       - input: ref('dim_service')
