@@ -37,6 +37,8 @@ models:
                 values: ['Fire', 'EMS', 'Traffic Collision', 'Other', 'Unmapped']
       - name: call_type_group
         description: Group as delivered (a severity or alarm level per call, missing for older years). Carried as delivered; not used yet.
+      - name: call_final_disposition
+        description: Disposition as delivered on this unit's row (for example Fire, Code 2 Transport, Other). Unit-level field; units of the same call can carry different values, mostly while the call is still open. Not used in metrics.
       - name: original_priority
         description: Priority when the call was created, as delivered (mixed codes; not used).
       - name: priority
@@ -240,6 +242,8 @@ models:
         data_tests: [not_null]
 
       # --- from the first unit ---
+      - name: call_final_disposition
+        description: The first unit's call_final_disposition. Other units of the call can have a different value (see fire_ems_unit). Not used in metrics.
       - name: is_private_unit
         description: true when the first unit is a private ambulance company.
       - name: is_call_to_arrival_order_valid
