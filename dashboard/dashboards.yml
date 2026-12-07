@@ -1,0 +1,235 @@
+# Dashboards built by setup_metabase.py. One dashboard per page, all in one collection.
+#
+# reads:   the only marts / ops tables or views the page's questions may select from
+#          (checked by tests/test_dashboard_questions.py).
+# filters: dashboard filters. Each one is connected to the question variable of the same
+#          name ({{name}} in the SQL). type text or number; values is a fixed list, or
+#          values_sql is run once at setup to fill the list.
+# cards:   question SQL file under questions/, chart type and position on a 24-column grid
+#          (row, col, width, height).
+# texts:   markdown cards.
+
+collection: Emergency dispatch
+database_name: Dispatch warehouse (marts, ops)
+
+weather_attribution: &weather_attribution |
+  Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted to San Francisco
+  local time and grouped into rain and gust classes.
+
+dashboards:
+  - name: Outlook
+    description: >
+      Last 7 days of demand calls and the expected baseline for the next 7 days.
+      Baseline, no weather adjustment.
+    reads:
+      - marts.mart_demand_hourly
+      - marts.mart_outlook_hourly
+    filters:
+      - {name: department, label: Department, type: text, default: Fire/EMS, values: [Fire/EMS, Police]}
+      - {name: service, label: Service, type: text,
+         values_sql: "select distinct service_name from marts.mart_outlook_hourly order by 1"}
+      - {name: area, label: Area, type: text, default: Citywide,
+         values_sql: "select area from marts.mart_outlook_hourly group by area order by area <> 'Citywide', area"}
+    texts:
+      - position: [0, 0, 24, 2]
+        markdown: |
+          **Baseline, no weather adjustment.** Expected calls are the hour-of-week average of
+          the latest two complete years: no seasons, no trend, no weather, no holidays.
+          The line changes from *Actual* to *Expected baseline* at the outlook build date.
+          The most recent actual day can still be incomplete.
+    cards:
+      - file: outlook/calls_per_hour_last_7_days_and_next_7_days.sql
+        title: Calls per hour, last 7 days and next 7 days
+        display: line
+        position: [2, 0, 18, 8]
+        visualization_settings:
+          graph.dimensions: [hour_local, series]
+          graph.metrics: [calls]
+          graph.x_axis.title_text: Local hour
+          graph.y_axis.title_text: Calls per hour
+      - file: outlook/outlook_basis.sql
+        title: Outlook basis
+        display: object
+        position: [2, 18, 6, 8]
+      - file: outlook/expected_calls_per_day_by_service.sql
+        title: Expected calls per day by service (citywide)
+        display: bar
+        position: [10, 0, 24, 7]
+        visualization_settings:
+          graph.dimensions: [date_local, service_name]
+          graph.metrics: [expected_calls]
+          graph.x_axis.title_text: Local date
+          graph.y_axis.title_text: Expected calls
+
+  - name: Weather impact
+    description: >
+      Demand calls next to rain and gusts, plain averages by weather class, and the measured
+      weather effects.
+    reads:
+      - marts.mart_weather_demand_hourly
+      - marts.mart_weather_impact
+      - marts.weather_effect_comparison
+    filters:
+      - {name: department, label: Department, type: text, default: Fire/EMS, values: [Fire/EMS, Police]}
+      - {name: service, label: Service, type: text,
+         values_sql: "select distinct service_name from marts.mart_weather_demand_hourly order by 1"}
+      - {name: days, label: Days shown, type: number, default: 30}
+      - {name: from_year, label: From year, type: number, default: 2024}
+      - {name: to_year, label: To year, type: number, default: 2025}
+    texts:
+      - position: [0, 0, 24, 2]
+        markdown: *weather_attribution
+      - position: [9, 0, 24, 2]
+        markdown: |
+          **Plain averages, not adjusted for season or time of day.** Rainy and windy hours
+          fall mostly in winter and at certain times of day; the adjusted effects are in the
+          table below. *From year* and *To year* apply to these two charts and are set to
+          2024-2025 by default, the period the weather effects were measured over.
+      - position: [17, 0, 24, 2]
+        markdown: |
+          Each effect applies only to its level: *Electrical Hazard* is one call type within
+          Fire and never stands for all Fire calls. Effects 2024-2025 are measured over both
+          years; out of sample = baseline 2024, measured 2025.
+    cards:
+      - file: weather_impact/calls_per_hour_and_rain.sql
+        title: Calls per hour and rain
+        display: combo
+        position: [2, 0, 24, 7]
+        visualization_settings:
+          graph.dimensions: [hour_local]
+          graph.metrics: [calls, rain_mm]
+          graph.x_axis.title_text: Local hour
+          series_settings:
+            calls: {display: line, axis: left, title: Calls per hour}
+            rain_mm: {display: bar, axis: right, title: Rain (mm/h)}
+      - file: weather_impact/average_calls_per_hour_by_rain_class.sql
+        title: Average calls per hour by rain class
+        display: bar
+        position: [11, 0, 12, 6]
+        visualization_settings:
+          graph.dimensions: [service_name, rain_class]
+          graph.metrics: [average_calls_per_hour]
+          graph.y_axis.title_text: Average calls per hour
+      - file: weather_impact/average_calls_per_hour_by_gust_class.sql
+        title: Average calls per hour by gust class
+        display: bar
+        position: [11, 12, 12, 6]
+        visualization_settings:
+          graph.dimensions: [service_name, gust_class]
+          graph.metrics: [average_calls_per_hour]
+          graph.y_axis.title_text: Average calls per hour
+      - file: weather_impact/measured_weather_effects.sql
+        title: Measured weather effects
+        display: table
+        position: [19, 0, 24, 6]
+      - file: weather_impact/check_only_recomputed_vs_decided_effects.sql
+        title: "Check only: recomputed vs decided effects"
+        display: table
+        position: [25, 0, 24, 5]
+
+  - name: Response time
+    description: >
+      How long until help arrives: median and P90 per month, coverage and the latest complete
+      month per area.
+    reads:
+      - marts.mart_response_time
+    filters:
+      - {name: department, label: Department, type: text, default: Fire/EMS, values: [Fire/EMS, Police]}
+      - {name: area, label: Area, type: text, default: Citywide,
+         values_sql: "select area from marts.mart_response_time group by area order by area <> 'Citywide', area"}
+      - {name: service, label: Service (fire/EMS), type: text, default: All,
+         values_sql: "select service from marts.mart_response_time group by service order by service <> 'All', service"}
+      - {name: priority, label: Priority (police), type: text, default: All, values: [All, A, B, C]}
+      - {name: include_incomplete_month, label: Include current month, type: text, default: 'no', values: ['no', 'yes']}
+    texts:
+      - position: [0, 0, 24, 2]
+        markdown: |
+          Medians and P90 cannot be added or averaged across rows. Police: 911 calls only,
+          service is always *All*; fire/EMS has no priority, keep *All*. Durations of 0 s are
+          counted but left out of median and P90. *Small sample* = fewer than 30 calls used.
+    cards:
+      - file: response_time/call_to_arrival_per_month.sql
+        title: Call to arrival per month, median and P90 (minutes)
+        display: line
+        position: [2, 0, 12, 7]
+        visualization_settings:
+          graph.dimensions: [month]
+          graph.metrics: [median_minutes, p90_minutes]
+          graph.y_axis.title_text: Minutes
+      - file: response_time/dispatch_to_arrival_per_month.sql
+        title: Dispatch to arrival per month, median and P90 (minutes)
+        display: line
+        position: [2, 12, 12, 7]
+        visualization_settings:
+          graph.dimensions: [month]
+          graph.metrics: [median_minutes, p90_minutes]
+          graph.y_axis.title_text: Minutes
+      - file: response_time/coverage_per_month.sql
+        title: Coverage per month (% of calls with both times)
+        display: line
+        position: [9, 0, 24, 5]
+        visualization_settings:
+          graph.dimensions: [month]
+          graph.metrics: [call_to_arrival_coverage_pct, dispatch_to_arrival_coverage_pct]
+          graph.y_axis.title_text: Coverage %
+      - file: response_time/latest_complete_month_by_area.sql
+        title: Latest complete month by area
+        display: table
+        position: [14, 0, 24, 10]
+        visualization_settings:
+          table.column_formatting:
+            - columns: [call_to_arrival_small_sample, dispatch_to_arrival_small_sample]
+              type: single
+              operator: "="
+              value: true
+              color: "#F9D45C"
+              highlight_row: false
+
+  - name: Demand history
+    description: >
+      Demand calls by hour of day and weekday, per month and per year.
+    reads:
+      - marts.mart_demand_hourly
+    filters:
+      - {name: department, label: Department, type: text, default: Fire/EMS, values: [Fire/EMS, Police]}
+      - {name: service, label: Service, type: text,
+         values_sql: "select distinct service_name from marts.mart_demand_hourly order by 1"}
+      - {name: area, label: Area, type: text, default: Citywide,
+         values_sql: "select 'Citywide' as area union all (select distinct area from marts.mart_demand_hourly order by 1)"}
+      - {name: from_year, label: From year, type: number}
+      - {name: to_year, label: To year, type: number}
+    texts:
+      - position: [0, 0, 24, 2]
+        markdown: |
+          Demand calls: fire/EMS = all calls; police = 911 calls plus 311/HSOC calls. Without
+          *From year* / *To year*, the hour-by-weekday table and the monthly chart show the last
+          complete year (the year before the newest data). The yearly chart shows all years;
+          its latest year is still incomplete.
+    cards:
+      - file: demand_history/calls_by_hour_of_day_and_weekday.sql
+        title: Calls by hour of day and weekday
+        display: table
+        position: [2, 0, 12, 14]
+        visualization_settings:
+          table.column_formatting:
+            - columns: [monday, tuesday, wednesday, thursday, friday, saturday, sunday]
+              type: range
+              colors: ["#FFFFFF", "#509EE3"]
+              min_type: null
+              max_type: null
+              highlight_row: false
+      - file: demand_history/calls_per_month.sql
+        title: Calls per month
+        display: line
+        position: [2, 12, 12, 7]
+        visualization_settings:
+          graph.dimensions: [month, service_name]
+          graph.metrics: [calls]
+      - file: demand_history/calls_per_year.sql
+        title: Calls per year (all years)
+        display: bar
+        position: [9, 12, 12, 7]
+        visualization_settings:
+          graph.dimensions: [year, service_name]
+          graph.metrics: [calls]
