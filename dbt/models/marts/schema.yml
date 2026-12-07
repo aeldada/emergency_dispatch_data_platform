@@ -391,6 +391,106 @@ models:
         description: P20 (rain) or P21 (gusts).
         data_tests: [not_null]
 
+  - name: mart_weather_demand_hourly
+    description: >
+      Calls per hour per service, citywide, with the weather of that hour, for the weather
+      page of the dashboard. One row per UTC hour × department × service, for every hour in
+      fct_weather_hour except the repeated fall-back hour (both UTC hours of the repeated
+      November local hour are left out). Weather values and classes come unchanged from
+      fct_weather_hour (precipitation of the next hour, gusts of the same hour), so the
+      join is the one weather_effect_comparison uses. demand_calls as in mart_demand_hourly,
+      summed over all areas; hours without calls are 0 (dense from each service's first
+      hour with a demand call). Plain hourly values: not adjusted for season, weekday or
+      time of day; the measured effects are in mart_weather_impact. Key: hour_utc +
+      department + service_source_value. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: The hour in UTC; part of the key. Links to dim_time.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_time')
+                field: hour_utc
+      - name: hour_local
+        data_type: timestamp without time zone
+        description: San Francisco local hour, for display and chart axes. Unique here, because the repeated fall-back hour is left out.
+        data_tests: [not_null]
+      - name: date_local
+        data_type: date
+        data_tests: [not_null]
+      - name: year
+        data_type: integer
+        description: Local calendar year.
+        data_tests: [not_null]
+      - name: month
+        data_type: integer
+        data_tests: [not_null]
+      - name: weekday_number
+        data_type: integer
+      - name: hour_of_day
+        data_type: integer
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests: [not_null]
+      - name: service_source_value
+        data_type: text
+        description: Service as in dim_service.source_value; part of the key.
+        data_tests: [not_null]
+      - name: service_name
+        data_type: text
+        description: Service display name from dim_service.
+        data_tests: [not_null]
+      - name: demand_calls
+        data_type: integer
+        description: >
+          Demand calls in this hour and service over all areas, as defined in
+          mart_demand_hourly (fire/EMS = all calls; police = 911 plus 311/HSOC calls).
+          0 when the hour has none.
+        data_tests: [not_null]
+      - name: precipitation_mm
+        data_type: numeric
+        description: Precipitation in mm during this hour (the Open-Meteo value labelled with the next hour), from fct_weather_hour.
+        data_tests: [not_null]
+      - name: rain_class
+        data_type: text
+        description: Rain class of the hour, from fct_weather_hour.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_rain_class')
+                field: rain_class
+      - name: rain_class_sort_order
+        data_type: integer
+        description: Order of the rain class (none first), from dim_rain_class.
+        data_tests: [not_null]
+      - name: wind_gusts_10m_kmh
+        data_type: numeric
+        description: Wind gusts in km/h of the same hour, from fct_weather_hour.
+        data_tests: [not_null]
+      - name: gust_class
+        data_type: text
+        description: Gust class of the hour, from fct_weather_hour.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_gust_class')
+                field: gust_class
+      - name: gust_class_sort_order
+        data_type: integer
+        description: Order of the gust class (lowest first), from dim_gust_class.
+        data_tests: [not_null]
+      - name: is_within_reload_window
+        data_type: boolean
+        description: true when the weather of this hour can still be revised by the next weather history load.
+
   - name: weather_effect_comparison
     description: >
       REPORT ONLY (owner decisions G2b, G3, G4): every row of the seed weather_impact
@@ -446,3 +546,44 @@ models:
         description: Difference as % of the reference.
       - name: class_hours_warning
         description: true when the difference exceeds var weather_class_hours_warning_pct (2 %, provisional, G3). A dbt test warns, never errors.
+
+unit_tests:
+  - name: mart_weather_demand_hourly_fills_zero_hours_skips_fallback_hour_and_starts_at_first_call
+    model: mart_weather_demand_hourly
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+          - {department: Police, source_value: HEART, service_name: HEART}
+      - input: ref('mart_demand_hourly')
+        rows:
+          - {hour_utc: '2025-11-02 07:00:00+00', department: Fire/EMS, service_source_value: EMS, area: Mission, demand_calls: 2}
+          - {hour_utc: '2025-11-02 07:00:00+00', department: Fire/EMS, service_source_value: EMS, area: Marina, demand_calls: 1}
+          - {hour_utc: '2025-11-02 08:00:00+00', department: Fire/EMS, service_source_value: EMS, area: Mission, demand_calls: 5}
+          - {hour_utc: '2025-11-02 10:00:00+00', department: Police, service_source_value: HEART, area: Mission, demand_calls: 1}
+      - input: ref('fct_weather_hour')
+        rows:
+          - {hour_utc: '2025-11-02 07:00:00+00', precipitation_mm: 0, rain_class: none, wind_gusts_10m_kmh: 10, gust_class: below advisory, is_repeated_fallback_hour: false, is_within_reload_window: false}
+          - {hour_utc: '2025-11-02 08:00:00+00', precipitation_mm: 0.5, rain_class: light, wind_gusts_10m_kmh: 10, gust_class: below advisory, is_repeated_fallback_hour: true, is_within_reload_window: false}
+          - {hour_utc: '2025-11-02 09:00:00+00', precipitation_mm: 0.5, rain_class: light, wind_gusts_10m_kmh: 10, gust_class: below advisory, is_repeated_fallback_hour: true, is_within_reload_window: false}
+          - {hour_utc: '2025-11-02 10:00:00+00', precipitation_mm: 3.0, rain_class: moderate, wind_gusts_10m_kmh: 80, gust_class: advisory, is_repeated_fallback_hour: false, is_within_reload_window: false}
+      - input: ref('dim_time')
+        rows:
+          - {hour_utc: '2025-11-02 07:00:00+00', hour_local: '2025-11-02 00:00:00', date_local: '2025-11-02', year: 2025, month: 11, weekday_number: 7, hour_of_day: 0}
+          - {hour_utc: '2025-11-02 08:00:00+00', hour_local: '2025-11-02 01:00:00', date_local: '2025-11-02', year: 2025, month: 11, weekday_number: 7, hour_of_day: 1}
+          - {hour_utc: '2025-11-02 09:00:00+00', hour_local: '2025-11-02 01:00:00', date_local: '2025-11-02', year: 2025, month: 11, weekday_number: 7, hour_of_day: 1}
+          - {hour_utc: '2025-11-02 10:00:00+00', hour_local: '2025-11-02 02:00:00', date_local: '2025-11-02', year: 2025, month: 11, weekday_number: 7, hour_of_day: 2}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: none, sort_order: 1}
+          - {rain_class: light, sort_order: 3}
+          - {rain_class: moderate, sort_order: 4}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+          - {gust_class: advisory, sort_order: 2}
+    expect:
+      rows:
+        - {hour_utc: '2025-11-02 07:00:00+00', service_name: EMS, demand_calls: 3, rain_class: none, rain_class_sort_order: 1, gust_class: below advisory, gust_class_sort_order: 1}
+        - {hour_utc: '2025-11-02 10:00:00+00', service_name: EMS, demand_calls: 0, rain_class: moderate, rain_class_sort_order: 4, gust_class: advisory, gust_class_sort_order: 2}
+        - {hour_utc: '2025-11-02 10:00:00+00', service_name: HEART, demand_calls: 1, rain_class: moderate, rain_class_sort_order: 4, gust_class: advisory, gust_class_sort_order: 2}
