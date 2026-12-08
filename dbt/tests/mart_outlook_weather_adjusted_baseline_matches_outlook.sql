@@ -20,6 +20,7 @@ where a.hour_utc is null
    or a.date_local is distinct from b.date_local
    or a.hour_of_week is distinct from b.hour_of_week
    or a.service_name is distinct from b.service_name
-   or a.training_start_year is distinct from b.training_start_year
-   or a.training_end_year is distinct from b.training_end_year
+   or a.window_start_date is distinct from b.window_start_date
+   or a.window_end_date is distinct from b.window_end_date
+   or a.window_weeks is distinct from b.window_weeks
    or a.as_of_date is distinct from b.as_of_date

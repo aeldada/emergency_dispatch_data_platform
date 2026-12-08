@@ -247,15 +247,19 @@ models:
       Expected demand (demand_calls as in mart_demand_hourly) per hour for the next
       7 local days, starting tomorrow (var outlook_horizon_days), per service and area,
       plus a 'Citywide' row per service and hour (sum of the 42 area rows). Method:
-      hour-of-week average over the latest 2 complete calendar years before today's
-      San Francisco year (var outlook_training_years; Dec 2026 → 2024–2025). Each
-      slot (department × service × area × hour_of_week) is the sum of its calls
-      divided by the number of training hours in that slot, hours without calls
-      counting as 0 and a service counted only from its first call onward.
-      expected_calls is a decimal: the expected number of calls in that hour, not a
-      prediction of an exact count. Rebuilt on every run from the build date
-      (as_of_date). Limitations: no seasons, no trend, no weather, no holidays; every
-      week of the year gets the same pattern. Key: hour_utc + department +
+      hour-of-week average over a recent window per department: the last 52 weeks
+      (var outlook_window_weeks; 364 local days) up to the department's last complete
+      day, the day before its newest day in mart_demand_hourly. Days after the window
+      end are never used. Window days below 50 % of the median of the same weekday
+      (var outlook_low_day_share, department daily totals) are left out with their
+      calls and their hours; they are listed in outlook_left_out_days. Each slot
+      (department × service × area × hour_of_week) is the sum of its calls divided by
+      the number of window hours in that slot, hours without calls counting as 0 and a
+      service counted only from its first call onward. expected_calls is a decimal:
+      the expected number of calls in that hour, not a prediction of an exact count.
+      Rebuilt on every run from the build date (as_of_date). Limitations: every season
+      appears once in the window, but every week of the outlook gets the same pattern;
+      no trend within the year, no weather, no holidays. Key: hour_utc + department +
       service_source_value + area. Contract enforced.
     config:
       contract:
@@ -296,26 +300,76 @@ models:
       - name: expected_calls
         data_type: numeric
         description: >
-          Average demand calls in this hour-of-week slot over the training hours
+          Average demand calls in this hour-of-week slot over the window hours
           (decimal, not rounded). Never sum Citywide and area rows together.
         data_tests:
           - not_null
-      - name: training_start_year
+      - name: window_start_date
+        data_type: date
+        description: First local day of the department's window (window_end_date minus 7 × window_weeks − 1 days).
+      - name: window_end_date
+        data_type: date
+        description: Last local day of the department's window, its last complete day (the day before its newest day in mart_demand_hourly).
+      - name: window_weeks
         data_type: integer
-        description: First local calendar year in the training window.
-      - name: training_end_year
-        data_type: integer
-        description: Last local calendar year in the training window (the year before as_of_date's year).
+        description: Window length in weeks (var outlook_window_weeks).
       - name: as_of_date
         data_type: date
         description: San Francisco local date of the build ("today"); the outlook starts the day after.
 
+  - name: outlook_left_out_days
+    description: >
+      The local days left out of the baseline outlook's window (mart_outlook_hourly),
+      one row per department and day. Window: per department, the last 52 weeks (var
+      outlook_window_weeks) up to its last complete day. A day is left out when the
+      department's total demand calls of that day are below 50 % (var
+      outlook_low_day_share) of the median of the department's daily totals on the same
+      weekday within the window; days without any call count as 0. Meant for source
+      outages. No rows for a department means no day was left out. Key: department +
+      date_local. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests: [not_null]
+      - name: date_local
+        data_type: date
+        description: The left-out local day; part of the key.
+        data_tests: [not_null]
+      - name: weekday_number
+        data_type: integer
+        description: ISO weekday of date_local, 1 = Monday … 7 = Sunday.
+      - name: day_calls
+        data_type: integer
+        description: The department's demand calls on that day (all services and areas).
+      - name: weekday_median_calls
+        data_type: numeric(10, 1)
+        description: Median of the department's daily totals on the same weekday within the window.
+      - name: pct_of_weekday_median
+        data_type: numeric(6, 1)
+        description: day_calls as a percentage of weekday_median_calls.
+      - name: low_day_share
+        data_type: numeric(3, 2)
+        description: Threshold share used (var outlook_low_day_share); the day is below it.
+      - name: window_start_date
+        data_type: date
+        description: First local day of the department's window, as in mart_outlook_hourly.
+      - name: window_end_date
+        data_type: date
+        description: Last local day of the department's window, as in mart_outlook_hourly.
+      - name: window_weeks
+        data_type: integer
+        description: Window length in weeks, as in mart_outlook_hourly.
+
   - name: mart_weather_impact
     description: >
-      Decided weather effects for the dashboard (owner decisions G1, G2, G4, 2026-12-01):
+      Weather effects from the seed weather_impact, for the dashboard:
       one row per row of the seed weather_impact (7 rows: target × weather class), with the
       measured class range and sort order from dim_rain_class / dim_gust_class. Values come
-      from the seed only (P20 rain rerun 2026-11-13, P21 gusts V0); nothing is recomputed.
+      from the seed only (P20 rain, P21 gusts); nothing is recomputed.
       target_level must be shown: the Electrical Hazard rows are one call type within
       service Fire and never represent all Fire calls. Both effects are shown, full
       2024-2025 and out of sample (baseline 2024, measured 2025). P21 advisory rows were
@@ -376,11 +430,11 @@ models:
         data_tests: [not_null]
       - name: effect_full_pct
         data_type: numeric
-        description: Decided effect over 2024-2025, % (seed).
+        description: Seed effect over 2024-2025, %.
         data_tests: [not_null]
       - name: effect_out_of_sample_pct
         data_type: numeric
-        description: Decided out-of-sample effect (baseline 2024, measured 2025), % (seed).
+        description: Seed out-of-sample effect (baseline 2024, measured 2025), %.
         data_tests: [not_null]
       - name: class_hours_2024_2025
         data_type: integer
@@ -493,15 +547,15 @@ models:
 
   - name: weather_effect_comparison
     description: >
-      REPORT ONLY (owner decisions G2b, G3, G4): every row of the seed weather_impact
+      REPORT ONLY: every row of the seed weather_impact
       recomputed with the P20/P21 method on pipeline data (Gold call facts +
-      fct_weather_hour), next to the decided seed values. Never feeds mart_weather_impact.
+      fct_weather_hour), next to the seed values. Never feeds mart_weather_impact.
       Method: local hours 2024-2025 without the repeated November hour; fire/EMS calls
       per hour incl. zero hours; baseline = mean per weekday + hour + month; effect =
       (actual/expected in class hours) / (actual/expected in other hours) - 1; full =
       2024-2025, out of sample = baseline 2024, measured 2025; "used" = >= 5 % both and
       same sign, testable with >= 50 class hours. Expected differences: cleaned pipeline
-      data vs the 2026-11-10 raw download used by P20/P21. A class-hour difference points
+      data vs the earlier raw download used by P20/P21. A class-hour difference points
       to Open-Meteo revisions or the join rule, not to call cleaning (G4).
     columns:
       - name: target_level
@@ -519,17 +573,17 @@ models:
       - name: source_test
         description: P20 or P21.
       - name: seed_effect_full_pct
-        description: Decided full-period effect, %.
+        description: Seed full-period effect, %.
       - name: recomputed_effect_full_pct
         description: Recomputed full-period effect, %.
       - name: effect_full_difference_pct_points
-        description: Recomputed minus decided, percentage points.
+        description: Recomputed minus seed, percentage points.
       - name: seed_effect_out_of_sample_pct
-        description: Decided out-of-sample effect, %.
+        description: Seed out-of-sample effect, %.
       - name: recomputed_effect_out_of_sample_pct
         description: Recomputed out-of-sample effect, %.
       - name: effect_out_of_sample_difference_pct_points
-        description: Recomputed minus decided, percentage points.
+        description: Recomputed minus seed, percentage points.
       - name: seed_outcome
         description: Outcome of the seed values under the pre-set rule.
       - name: recomputed_outcome
@@ -693,10 +747,13 @@ models:
         data_type: numeric
         description: Baseline expected calls, unchanged from mart_outlook_hourly.
         data_tests: [not_null]
-      - name: training_start_year
-        data_type: integer
+      - name: window_start_date
+        data_type: date
         description: As in mart_outlook_hourly.
-      - name: training_end_year
+      - name: window_end_date
+        data_type: date
+        description: As in mart_outlook_hourly.
+      - name: window_weeks
         data_type: integer
         description: As in mart_outlook_hourly.
       - name: as_of_date
@@ -1029,3 +1086,65 @@ unit_tests:
         - {hour_utc: '2026-12-11 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 4, forecast_lead_days: 4, rain_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: smaller of full and out-of-sample}
         - {hour_utc: '2026-12-12 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 5, forecast_lead_days: 5, rain_class: moderate, value_type: baseline, adjusted_expected_calls: '10.00000000000000000000', selection_reason: beyond 4-day forecast lead}
         - {hour_utc: '2026-12-14 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 7, forecast_lead_days: 7, rain_class: null, value_type: baseline, adjusted_expected_calls: '10.00000000000000000000', selection_reason: not in forecast}
+
+  - name: left_out_days_below_half_weekday_median
+    model: outlook_left_out_days
+    description: >
+      Two-week window per department, ending the day before its newest day. Fire/EMS
+      (newest 2026-01-15): a Saturday without any call (0 vs median 50) and a Wednesday
+      with 10 calls summed over two services (vs median 55) are left out; a Thursday at
+      60 (median 80, threshold 40) stays; days before the window and the newest day are
+      not considered. Police (newest 2026-01-10): its own window; a Friday without calls
+      (median 50) is left out; weekdays whose median is 0 are never left out.
+    overrides:
+      vars:
+        outlook_window_weeks: 2
+        outlook_low_day_share: 0.5
+    given:
+      - input: ref('mart_demand_hourly')
+        rows:
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2025-12-31', demand_calls: 1}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-01', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-02', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-04', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-05', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-06', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-09', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-10', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-11', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-12', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-13', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-14', demand_calls: 100}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-07', demand_calls: 6}
+          - {department: Fire/EMS, service_source_value: Fire, date_local: '2026-01-07', demand_calls: 4}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-08', demand_calls: 60}
+          - {department: Fire/EMS, service_source_value: EMS, date_local: '2026-01-15', demand_calls: 5}
+          - {department: Police, service_source_value: Police, date_local: '2026-01-09', demand_calls: 100}
+          - {department: Police, service_source_value: Police, date_local: '2026-01-10', demand_calls: 5}
+      - input: ref('dim_time')
+        rows:
+          - {date_local: '2025-12-27'}
+          - {date_local: '2025-12-28'}
+          - {date_local: '2025-12-29'}
+          - {date_local: '2025-12-30'}
+          - {date_local: '2025-12-31'}
+          - {date_local: '2026-01-01'}
+          - {date_local: '2026-01-02'}
+          - {date_local: '2026-01-03'}
+          - {date_local: '2026-01-04'}
+          - {date_local: '2026-01-05'}
+          - {date_local: '2026-01-06'}
+          - {date_local: '2026-01-07'}
+          - {date_local: '2026-01-08'}
+          - {date_local: '2026-01-09'}
+          - {date_local: '2026-01-10'}
+          - {date_local: '2026-01-11'}
+          - {date_local: '2026-01-12'}
+          - {date_local: '2026-01-13'}
+          - {date_local: '2026-01-14'}
+          - {date_local: '2026-01-15'}
+    expect:
+      rows:
+        - {department: Fire/EMS, date_local: '2026-01-03', weekday_number: 6, day_calls: 0, weekday_median_calls: 50.0, pct_of_weekday_median: 0.0, low_day_share: 0.50, window_start_date: '2026-01-01', window_end_date: '2026-01-14', window_weeks: 2}
+        - {department: Fire/EMS, date_local: '2026-01-07', weekday_number: 3, day_calls: 10, weekday_median_calls: 55.0, pct_of_weekday_median: 18.2, low_day_share: 0.50, window_start_date: '2026-01-01', window_end_date: '2026-01-14', window_weeks: 2}
+        - {department: Police, date_local: '2026-01-02', weekday_number: 5, day_calls: 0, weekday_median_calls: 50.0, pct_of_weekday_median: 0.0, low_day_share: 0.50, window_start_date: '2025-12-27', window_end_date: '2026-01-09', window_weeks: 2}

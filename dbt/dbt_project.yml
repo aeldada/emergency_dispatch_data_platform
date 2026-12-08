@@ -37,7 +37,8 @@ vars:
   valid_battalions: ['B01','B02','B03','B04','B05','B06','B07','B08','B09','B10']
   police_priorities: ['A','B','C','I']
   response_time_min_sample: 30          # small-sample flag threshold on n_used (mart_response_time)
-  outlook_training_years: 2              # latest complete calendar years averaged (mart_outlook_hourly)
+  outlook_window_weeks: 52               # weeks averaged per department, ending at its last complete day (mart_outlook_hourly)
+  outlook_low_day_share: 0.5             # a window day is left out below this share of its weekday median (outlook_left_out_days)
   outlook_horizon_days: 7                # outlook days after today; dim_time extends to 23:00 local on the last one
   outlook_weather_max_lead_days: 4       # weather adjustment only when the forecast download is at most this many local days before the outlook day
   decimal_comparison_tolerance: 0.000001 # largest difference accepted when tests compare sums or decimals
