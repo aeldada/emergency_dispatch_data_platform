@@ -4,15 +4,16 @@ sources:
   - name: ops
     schema: ops
     description: >
-      Pipeline operations data written outside dbt (Stage 11, H1). The table is created
-      and written by Python (src/ops/run_log.py) and the Airflow callbacks; dbt only reads it.
+      Pipeline operations data written outside dbt. The tables are created and written by
+      Python (src/ops/) and the Airflow callbacks; dbt only reads them and never replaces them.
     tables:
       - name: run_log
         description: >
-          Run log, one row per Airflow run_id × step × source × attempt (H2). Callbacks own
-          status and timing (H3); pipeline steps add metrics to the same row. Rows are never
-          deleted (X4). A hard-killed task may leave its row 'running' (X2): Airflow's task
-          history is the fallback.
+          Run log, one row per Airflow run_id × step × source × attempt. Callbacks own status
+          and timing of the task row; pipeline steps add metrics, and the loader adds each
+          source's own start and end. Rows are never deleted. A task stopped from outside
+          (killed, run timeout) or never started (skipped, upstream failed) runs no callback:
+          its row stays 'running' or is missing; Airflow's task records are the reference.
         columns:
           - name: run_id
             description: Airflow run_id (canonical), e.g. scheduled__2026-12-03T14:30:00+00:00.
@@ -27,19 +28,22 @@ sources:
             description: Airflow try_number (1 = first attempt; a retry is a new row).
             data_tests: [not_null]
           - name: status
-            description: running, success, up_for_retry or failed (callbacks only). NULL on metric-only rows (loader per source).
+            description: >
+              running, success, up_for_retry or failed, written by the callbacks. Loader
+              per-source rows get theirs when the task ends: success when the source has an
+              end time, otherwise the task's status. NULL while the loader task is still running.
           - name: started_at_utc
-            description: Attempt start (task instance start date).
+            description: Attempt start (task row), or the start of this source's load (loader per-source row).
           - name: ended_at_utc
-            description: Attempt end, written by the success / retry / failure callback.
+            description: Attempt end (task row), or the commit of this source's load (loader per-source row; NULL when it did not finish).
           - name: duration_s
             description: ended_at_utc − started_at_utc in seconds.
           - name: rows_in
             description: Rows received (ingest steps; weather history incl. future hours dropped).
           - name: rows_out
-            description: Rows written (S3 for ingest, Postgres for the loader, models + seeds for dbt_build).
+            description: Rows written (S3 for ingest, Postgres per source for the loader). NULL for the dbt steps (see ops.dbt_node_result).
           - name: rows_rejected
-            description: dbt_build only, rows in the quarantine models. NULL elsewhere.
+            description: Not written by any step at present; NULL.
           - name: watermark_before
             description: Watermark at the start (ingest steps with a watermark).
           - name: watermark_after
@@ -50,3 +54,62 @@ sources:
             description: The ingest step's own run id (YYYYMMDDTHHMMZ), as in the S3 paths and manifests.
           - name: error
             description: "Short error ('Type: message', at most 500 characters) of a failed or retried attempt."
+
+      - name: dbt_node_result
+        description: >
+          One row per dbt node (model, seed, test) per dbt call, from dbt's run_results.json,
+          written right after dbt_bronze_checks (tests) and dbt_build (everything). Keyed to the
+          run log by run_id, step and attempt. Nothing is written when dbt stopped before
+          writing its results.
+        columns:
+          - name: run_id
+            data_tests: [not_null]
+          - name: step
+            description: Airflow task_id (dbt_bronze_checks or dbt_build).
+            data_tests: [not_null]
+          - name: attempt
+            data_tests: [not_null]
+          - name: unique_id
+            description: dbt unique_id, e.g. model.emergency_dispatch.fct_fire_call.
+            data_tests: [not_null]
+          - name: resource_type
+            description: model, seed, test, unit_test (first part of unique_id).
+          - name: name
+            description: Node name (third part of unique_id).
+          - name: status
+            description: dbt status - success, error, skipped (models, seeds); pass, fail, warn, error, skipped (tests).
+          - name: failures
+            description: Tests only - number of failing rows.
+          - name: rows_affected
+            description: Rows written by a table model or seed; NULL for views and tests.
+          - name: execution_time_s
+            description: Node run time in seconds.
+          - name: message
+            description: dbt's message for the node, one line, at most 500 characters.
+          - name: dbt_invocation_id
+            description: dbt invocation id of the call.
+          - name: generated_at_utc
+            description: When dbt wrote run_results.json.
+          - name: recorded_at_utc
+            description: When the row was written.
+
+      - name: source_event_hour
+        description: >
+          Newest event hour per data source per run, measured in the Silver tables right after
+          dbt_build. The latest attempt of the run replaces the row. weather_forecast is not
+          measured (its hours lie in the future); a Silver table that does not exist is left out.
+        columns:
+          - name: run_id
+            data_tests: [not_null]
+          - name: source
+            description: fire_ems, police or weather_history.
+            data_tests: [not_null]
+          - name: latest_event_hour_utc
+            description: Newest received hour (calls) or weather hour in the Silver table.
+          - name: measured_at_utc
+            description: When the measurement was taken.
+            data_tests: [not_null]
+          - name: step
+            description: The task that measured it (dbt_build).
+          - name: attempt
+            description: The attempt that measured it.

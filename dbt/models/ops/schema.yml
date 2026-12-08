@@ -3,10 +3,12 @@ version: 2
 models:
   - name: pipeline_health
     description: >
-      Pipeline health view (Stage 11, H7): one row per step × source in ops.run_log with the
-      latest attempt (status, times, rows, watermarks, api calls, error), last success,
-      failures and retries, and per data source the load freshness (bronze.loaded_files,
-      warn thresholds from var freshness_warn_after_hours) and the newest event hour.
+      Pipeline health view: one row per step × source in ops.run_log with the latest attempt
+      (status, times, rows, watermarks, api calls, error), last success, failures and
+      retries, the failed dbt models and tests of the latest dbt attempt, and per data source
+      the load freshness (bronze.loaded_files, warn thresholds from var
+      freshness_warn_after_hours) and the newest event hour (ops.source_event_hour).
+      Reads only tables that dbt never replaces, so a failed dbt build cannot drop it.
     columns:
       - name: step
         data_tests: [not_null]
@@ -15,45 +17,79 @@ models:
       - name: latest_run_id
         data_tests: [not_null]
       - name: status_from
-        description: "'own row', or 'task row' when a metric-only row takes its status from the task's 'all' row."
+        description: "'own row', or 'task row' when a per-source row without a status takes it from the task's 'all' row."
         data_tests:
           - accepted_values:
               arguments:
                 values: ['own row', 'task row']
+      - name: latest_dbt_models_failed
+        description: dbt steps only, latest attempt - models and seeds that ended in error. NULL for other steps or when no results were stored.
+      - name: latest_dbt_tests_failed
+        description: dbt steps only, latest attempt - tests with status fail or error. NULL for other steps or when no results were stored.
       - name: freshness_status
         description: pass / warn for the four data sources; NULL for rows of source 'all'.
+      - name: latest_event_hour_utc
+        description: Newest event hour from the latest measurement in ops.source_event_hour; NULL for weather_forecast and rows of source 'all'.
 
 unit_tests:
-  # T11-15 (owner decision 4): loader per-source rows read their status from the 'all' row
-  - name: pipeline_health_loader_status_comes_from_all_row
+  - name: pipeline_health_running_loader_rows_take_status_from_task_row
+    description: A per-source row without a status (task still running, or an older row) takes status and times from the task's 'all' row.
     model: pipeline_health
     given:
       - input: source('ops', 'run_log')
         rows:
-          - {run_id: r1, step: load_to_postgres, source: all, attempt: 1, status: success,
-             started_at_utc: '2026-12-02 14:31:00+00', ended_at_utc: '2026-12-02 14:33:00+00', duration_s: 120}
+          - {run_id: r1, step: load_to_postgres, source: all, attempt: 1, status: running,
+             started_at_utc: '2026-12-02 14:31:00+00'}
           - {run_id: r1, step: load_to_postgres, source: fire_ems, attempt: 1, rows_out: 500}
-          - {run_id: r1, step: load_to_postgres, source: police, attempt: 1, rows_out: 700}
       - input: source('bronze', 'loaded_files')
         format: sql
         rows: select null::text as source_file, null::text as source, null::text as s3_etag, null::int as row_count, null::timestamptz as loaded_at where false
-      - input: ref('fire_ems_call')
+      - input: source('ops', 'dbt_node_result')
         format: sql
-        rows: select null::timestamptz as received_utc where false
-      - input: ref('police_call')
+        rows: select null::text as run_id, null::text as step, null::int as attempt, null::text as resource_type, null::text as status where false
+      - input: source('ops', 'source_event_hour')
         format: sql
-        rows: select null::timestamptz as received_utc where false
-      - input: ref('weather_history_hour')
-        format: sql
-        rows: select null::timestamptz as hour_utc where false
+        rows: select null::text as source, null::timestamptz as latest_event_hour_utc, null::timestamptz as measured_at_utc where false
     expect:
       rows:
-        - {step: load_to_postgres, source: all, latest_status: success, status_from: own row, latest_duration_s: 120, rows_out: null}
-        - {step: load_to_postgres, source: fire_ems, latest_status: success, status_from: task row, latest_duration_s: 120, rows_out: 500}
-        - {step: load_to_postgres, source: police, latest_status: success, status_from: task row, latest_duration_s: 120, rows_out: 700}
+        - {step: load_to_postgres, source: all, latest_status: running, status_from: own row, rows_out: null,
+           latest_started_at_utc: '2026-12-02 14:31:00+00'}
+        - {step: load_to_postgres, source: fire_ems, latest_status: running, status_from: task row, rows_out: 500,
+           latest_started_at_utc: '2026-12-02 14:31:00+00'}
 
-  # T11-16: a retry keeps attempt 1; the latest attempt wins; failures and retries counted
+  - name: pipeline_health_loader_rows_keep_their_own_status_and_times
+    description: Per-source loader rows with their own status and times show them, not the task row's.
+    model: pipeline_health
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: r1, step: load_to_postgres, source: all, attempt: 1, status: failed,
+             started_at_utc: '2026-12-02 14:31:00+00', ended_at_utc: '2026-12-02 14:33:00+00', duration_s: 120,
+             error: 'AirflowException: Bash command failed'}
+          - {run_id: r1, step: load_to_postgres, source: fire_ems, attempt: 1, status: success,
+             started_at_utc: '2026-12-02 14:31:05+00', ended_at_utc: '2026-12-02 14:31:35+00', duration_s: 30, rows_out: 500}
+          - {run_id: r1, step: load_to_postgres, source: police, attempt: 1, status: failed,
+             started_at_utc: '2026-12-02 14:31:35+00', error: 'AirflowException: Bash command failed'}
+      - input: source('bronze', 'loaded_files')
+        format: sql
+        rows: select null::text as source_file, null::text as source, null::text as s3_etag, null::int as row_count, null::timestamptz as loaded_at where false
+      - input: source('ops', 'dbt_node_result')
+        format: sql
+        rows: select null::text as run_id, null::text as step, null::int as attempt, null::text as resource_type, null::text as status where false
+      - input: source('ops', 'source_event_hour')
+        format: sql
+        rows: select null::text as source, null::timestamptz as latest_event_hour_utc, null::timestamptz as measured_at_utc where false
+    expect:
+      rows:
+        - {step: load_to_postgres, source: all, latest_status: failed, status_from: own row, latest_duration_s: 120,
+           rows_out: null, latest_ended_at_utc: '2026-12-02 14:33:00+00'}
+        - {step: load_to_postgres, source: fire_ems, latest_status: success, status_from: own row, latest_duration_s: 30,
+           rows_out: 500, latest_ended_at_utc: '2026-12-02 14:31:35+00'}
+        - {step: load_to_postgres, source: police, latest_status: failed, status_from: own row, latest_duration_s: null,
+           rows_out: null, latest_ended_at_utc: null}
+
   - name: pipeline_health_latest_attempt_and_retry_counts
+    description: A retry keeps attempt 1; the latest attempt wins; failures and retries are counted.
     model: pipeline_health
     given:
       - input: source('ops', 'run_log')
@@ -67,17 +103,53 @@ unit_tests:
       - input: source('bronze', 'loaded_files')
         format: sql
         rows: select null::text as source_file, null::text as source, null::text as s3_etag, null::int as row_count, null::timestamptz as loaded_at where false
-      - input: ref('fire_ems_call')
+      - input: source('ops', 'dbt_node_result')
         format: sql
-        rows: select null::timestamptz as received_utc where false
-      - input: ref('police_call')
+        rows: select null::text as run_id, null::text as step, null::int as attempt, null::text as resource_type, null::text as status where false
+      - input: source('ops', 'source_event_hour')
         format: sql
-        rows: select null::timestamptz as received_utc where false
-      - input: ref('weather_history_hour')
-        format: sql
-        rows: select null::timestamptz as hour_utc where false
+        rows: select null::text as source, null::timestamptz as latest_event_hour_utc, null::timestamptz as measured_at_utc where false
     expect:
       rows:
         - {step: ingest_police, source: police, latest_run_id: r1, latest_attempt: 2, latest_status: success,
            rows_out: 42, attempts_total: 3, failed_total: 1, retries_total: 1,
-           last_success_at_utc: '2026-12-02 14:35:00+00'}
+           last_success_at_utc: '2026-12-02 14:35:00+00', latest_dbt_tests_failed: null}
+
+  - name: pipeline_health_dbt_failures_and_event_hours
+    description: >
+      The latest dbt_build attempt shows its failed models and tests (not those of an earlier
+      attempt); each source shows the newest event hour of its latest measurement.
+    model: pipeline_health
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: r1, step: dbt_build, source: all, attempt: 1, status: up_for_retry,
+             started_at_utc: '2026-12-02 15:00:00+00'}
+          - {run_id: r1, step: dbt_build, source: all, attempt: 2, status: failed,
+             started_at_utc: '2026-12-02 15:30:00+00'}
+          - {run_id: r1, step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success,
+             started_at_utc: '2026-12-02 14:30:00+00'}
+      - input: source('bronze', 'loaded_files')
+        format: sql
+        rows: select null::text as source_file, null::text as source, null::text as s3_etag, null::int as row_count, null::timestamptz as loaded_at where false
+      - input: source('ops', 'dbt_node_result')
+        rows:
+          - {run_id: r1, step: dbt_build, attempt: 1, resource_type: model, status: error}
+          - {run_id: r1, step: dbt_build, attempt: 1, resource_type: model, status: error}
+          - {run_id: r1, step: dbt_build, attempt: 2, resource_type: model, status: success}
+          - {run_id: r1, step: dbt_build, attempt: 2, resource_type: model, status: error}
+          - {run_id: r1, step: dbt_build, attempt: 2, resource_type: model, status: skipped}
+          - {run_id: r1, step: dbt_build, attempt: 2, resource_type: test, status: fail}
+          - {run_id: r1, step: dbt_build, attempt: 2, resource_type: test, status: pass}
+          - {run_id: r1, step: dbt_build, attempt: 2, resource_type: test, status: warn}
+          - {run_id: r1, step: dbt_build, attempt: 2, resource_type: seed, status: success}
+      - input: source('ops', 'source_event_hour')
+        rows:
+          - {source: fire_ems, latest_event_hour_utc: '2026-12-01 20:00:00+00', measured_at_utc: '2026-12-01 15:30:00+00'}
+          - {source: fire_ems, latest_event_hour_utc: '2026-12-02 09:00:00+00', measured_at_utc: '2026-12-02 15:30:00+00'}
+    expect:
+      rows:
+        - {step: dbt_build, source: all, latest_attempt: 2, latest_dbt_models_failed: 1, latest_dbt_tests_failed: 1,
+           latest_event_hour_utc: null}
+        - {step: ingest_fire_ems, source: fire_ems, latest_attempt: 1, latest_dbt_models_failed: null,
+           latest_dbt_tests_failed: null, latest_event_hour_utc: '2026-12-02 09:00:00+00'}

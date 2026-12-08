@@ -1,20 +1,23 @@
 {#
-  Pipeline health (Stage 11, H7; owner decisions 2026-12-02). A view, always current.
-  One row per step × source that appears in the run log (ops.run_log, a source written by
-  Python and the Airflow callbacks; never a dbt model).
+  Pipeline health, a view: one row per step × source that appears in the run log.
+
+  Reads only tables that Python creates and dbt never replaces (ops.run_log,
+  ops.dbt_node_result, ops.source_event_hour, bronze.loaded_files), so a dbt build that
+  replaces or fails a Silver table can never drop this view with it.
 
   Latest attempt: status, times, duration, rows moved, watermarks, api calls, error.
   History: last success, attempts, failed attempts and retries (all time and last 7 days).
-  Freshness (per data source, shown separately, H5):
-    last_loaded_at_utc     newest load time in bronze.loaded_files (the load ledger;
-                           decision 2: not a scan of the Bronze tables)
+  dbt steps: models and seeds that ended in error, and tests that failed or errored, in
+  the latest attempt (ops.dbt_node_result; NULL for other steps or when none were stored).
+  Freshness per data source:
+    last_loaded_at_utc     newest load time in bronze.loaded_files (the load ledger)
     freshness_status       'warn' when older than var freshness_warn_after_hours, else 'pass'
-    latest_event_hour_utc  newest call hour (Silver received_utc) / weather hour (Silver
-                           hour_utc); NULL for weather_forecast (its hours lie in the future)
+    latest_event_hour_utc  newest event hour from the latest measurement in
+                           ops.source_event_hour (fire_ems, police, weather_history)
 
-  Metric-only rows (the loader's four per-source rows, decision 4A) carry no status:
-  they take status, times, duration and error from the task's row with source 'all'
-  of the same run and attempt (status_from = 'task row').
+  A per-source row whose status is still empty (task still running, or rows written
+  before per-source status existed) takes status, times, duration and error from the
+  task's row with source 'all' of the same run and attempt (status_from = 'task row').
 #}
 
 with run_log as (
@@ -107,14 +110,30 @@ thresholds as (
 
 events as (
 
-    select 'fire_ems'::text as source, date_trunc('hour', max(received_utc)) as latest_event_hour_utc
-    from {{ ref('fire_ems_call') }}
-    union all
-    select 'police', date_trunc('hour', max(received_utc))
-    from {{ ref('police_call') }}
-    union all
-    select 'weather_history', max(hour_utc)
-    from {{ ref('weather_history_hour') }}
+    select source, latest_event_hour_utc
+    from (
+        select
+            source,
+            latest_event_hour_utc,
+            row_number() over (partition by source order by measured_at_utc desc) as recency
+        from {{ source('ops', 'source_event_hour') }}
+    ) as measured
+    where recency = 1
+
+),
+
+dbt_failures as (
+
+    select
+        run_id,
+        step,
+        attempt,
+        count(*) filter (where resource_type not in ('test', 'unit_test')
+                           and status = 'error')                          as models_failed,
+        count(*) filter (where resource_type in ('test', 'unit_test')
+                           and status in ('fail', 'error'))               as tests_failed
+    from {{ source('ops', 'dbt_node_result') }}
+    group by run_id, step, attempt
 
 )
 
@@ -136,6 +155,8 @@ select
     l.api_calls,
     l.source_run_id,
     l.error                                 as latest_error,
+    df.models_failed                        as latest_dbt_models_failed,
+    df.tests_failed                         as latest_dbt_tests_failed,
     h.last_success_at_utc,
     h.attempts_total,
     h.failed_total,
@@ -162,4 +183,8 @@ left join thresholds as th
     on th.source = l.source
 left join events as e
     on e.source = l.source
+left join dbt_failures as df
+    on  df.run_id = l.run_id
+    and df.step = l.step
+    and df.attempt = l.attempt
 where l.recency = 1

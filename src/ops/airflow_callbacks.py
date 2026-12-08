@@ -1,4 +1,4 @@
-"""Airflow task callbacks that own the run-log attempt lifecycle (Stage 11, H3).
+"""Airflow task callbacks that own the status and timing of the run log's task rows.
 
 Attached to every task of dispatch_pipeline (see run_log_callbacks). They run in Airflow's
 own Python inside the task process, so this module and what it imports use only the
@@ -9,11 +9,13 @@ standard library (driver: psycopg2 from the Airflow image, see run_log.pg_connec
   on_retry_callback    → same row: 'up_for_retry', end time, duration, short error
   on_failure_callback  → same row: 'failed', end time, duration, short error
 A retry is a new attempt (try_number + 1) and therefore a new row; attempt 1 stays.
+The end callbacks of a task row with source 'all' also set the status of that attempt's
+per-source rows (run_log.close_source_rows_sql).
 
-X1: a failed write logs one JSON error line and the task goes on (RunLog swallows it;
-Airflow would also catch it, task_runner._run_task_state_change_callbacks).
-X2: a hard-killed task (SIGKILL, OOM, container stop) may run no callback; its row can
-stay 'running'. Airflow's own task history is the fallback for those cases.
+A failed write logs one JSON error line and the task goes on (RunLog swallows it).
+A task stopped from outside (killed, run timeout) or never started (skipped, upstream
+failed) runs no callback: its row stays 'running' or is missing. Airflow's own task
+records are the reference for those cases.
 """
 
 from src.ops.run_log import ALL, RunLog, utc_now
