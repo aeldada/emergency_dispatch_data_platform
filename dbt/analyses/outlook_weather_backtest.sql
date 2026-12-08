@@ -22,8 +22,12 @@
 
   Output: one row per section and group. Sections: run, check, day level, flagged hour
   level. Checks: the backtest baseline equals the Citywide rows of mart_outlook_hourly
-  per hour of week (comparable only while its training years are 2024-2025), and the
+  per hour of week (not comparable with the recent-weeks window, see below), and the
   number of hours without observed weather.
+
+  Evaluates the fixed-years baseline (mean per hour of week over two complete calendar
+  years). mart_outlook_hourly uses a recent-weeks window, so the check against the mart
+  reports "not comparable".
 #}
 
 {%- set training_start_year = 2024 -%}
@@ -180,7 +184,7 @@ error_summary as (
 
 outlook_citywide_slot as (
     select distinct department, service_source_value, hour_of_week, expected_calls,
-           training_start_year, training_end_year
+           window_start_date, window_end_date
     from {{ ref('mart_outlook_hourly') }}
     where area = 'Citywide'
 ),
@@ -190,9 +194,8 @@ baseline_check as (
         count(*)                                                                    as n_slots,
         count(*) filter (where abs(o.expected_calls - sa.baseline_calls) > {{ tolerance }}
                             or sa.baseline_calls is null)                           as n_different,
-        bool_and(o.training_start_year = {{ training_start_year }}
-                 and o.training_end_year = {{ training_end_year }})                 as is_comparable,
-        min(o.training_start_year) || '-' || max(o.training_end_year)               as outlook_training_years
+        false                                                                       as is_comparable,
+        min(o.window_start_date) || ' to ' || max(o.window_end_date)                as outlook_window
     from outlook_citywide_slot o
     left join slot_average sa on sa.department = o.department
                              and sa.service_source_value = o.service_source_value
@@ -213,7 +216,7 @@ output as (
     select 1, 'check', null, null, 'baseline equals mart_outlook_hourly Citywide per hour of week',
            'slots', n_slots, null, null, null, null, null, null, null, null, null,
            case when not is_comparable
-                    then 'not comparable: mart_outlook_hourly training years ' || outlook_training_years
+                    then 'not comparable: mart_outlook_hourly uses the recent window ' || outlook_window
                 when n_different = 0 then 'pass'
                 else 'fail: ' || n_different || ' slots differ' end
     from baseline_check

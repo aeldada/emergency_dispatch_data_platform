@@ -1,29 +1,33 @@
 -- Expected demand per hour for the next outlook_horizon_days local days (from tomorrow),
 -- per service and area, plus a 'Citywide' total per service.
 --
--- Method (hour-of-week average):
---   training years  = the latest outlook_training_years complete calendar years before
---                     today's San Francisco year (today = build date in the source time zone)
---   training hours  = dim_time hours whose local year is a training year; per service only
---                     from that service's first call onward (first hour with demand_calls > 0
---                     in mart_demand_hourly)
---   slot average    = sum of demand_calls in the slot / number of eligible training hours in
---                     the slot (slot = department x service x area x hour_of_week; hours without
+-- Method (hour-of-week average over a recent window):
+--   window          = per department, the last outlook_window_weeks weeks (52 weeks = 364
+--                     local days) up to the department's last complete day, the day before
+--                     its newest day in mart_demand_hourly (macro outlook_window). Days after
+--                     the window end are never used.
+--   left-out days   = days in the window below outlook_low_day_share of the median of the
+--                     same weekday (department daily totals; model outlook_left_out_days).
+--                     Their calls and their hours are both left out.
+--   window hours    = dim_time hours of the window's local days that are not left out; per
+--                     service only from that service's first call onward (first hour with
+--                     demand_calls > 0 in mart_demand_hourly)
+--   slot average    = sum of demand_calls in the slot / number of window hours in the slot
+--                     (slot = department x service x area x hour_of_week; hours without
 --                     calls count as 0; a repeated fall-back hour counts as two hours)
 --   expected_calls  = the slot average of the outlook hour's hour_of_week (decimal, not rounded)
 --   Citywide        = sum of the 42 area rows for that hour and service
--- No seasons, no trend, no weather.
+-- Every season appears once in the window; no trend within the year, no weather, no holidays.
 
 {% set tz = var('source_timezone') %}
-{% set n_years = var('outlook_training_years') %}
 {% set horizon = var('outlook_horizon_days') %}
 
 with params as (
-    select
-        as_of_date,
-        (extract(year from as_of_date)::integer - {{ n_years }})  as training_start_year,
-        (extract(year from as_of_date)::integer - 1)               as training_end_year
-    from (select (now() at time zone '{{ tz }}')::date as as_of_date) d
+    select (now() at time zone '{{ tz }}')::date as as_of_date
+),
+
+outlook_window as (
+    {{ outlook_window() }}
 ),
 
 services as (
@@ -39,27 +43,36 @@ services as (
     ) f on f.department = s.department and f.service_source_value = s.source_value
 ),
 
-training_hours as (
-    select t.hour_utc, t.hour_of_week
-    from {{ ref('dim_time') }} t
-    cross join params p
-    where t.year between p.training_start_year and p.training_end_year
+window_hours as (
+    -- the window's hours per department, without the left-out days
+    select w.department, t.hour_utc, t.hour_of_week
+    from outlook_window w
+    join {{ ref('dim_time') }} t
+      on t.date_local between w.window_start_date and w.window_end_date
+    where not exists (
+        select 1
+        from {{ ref('outlook_left_out_days') }} l
+        where l.department = w.department
+          and l.date_local = t.date_local
+    )
 ),
 
 eligible_hours as (
-    -- number of training hours per service and hour-of-week slot
-    select s.department, s.service_source_value, th.hour_of_week,
+    -- number of window hours per service and hour-of-week slot
+    select s.department, s.service_source_value, wh.hour_of_week,
            count(*) as n_hours
     from services s
-    join training_hours th on th.hour_utc >= s.first_call_hour_utc
+    join window_hours wh on wh.department = s.department
+                        and wh.hour_utc >= s.first_call_hour_utc
     group by 1, 2, 3
 ),
 
-training_calls as (
-    select m.department, m.service_source_value, m.area, th.hour_of_week,
+window_calls as (
+    select m.department, m.service_source_value, m.area, wh.hour_of_week,
            sum(m.demand_calls) as calls
     from {{ ref('mart_demand_hourly') }} m
-    join training_hours th on th.hour_utc = m.hour_utc
+    join window_hours wh on wh.department = m.department
+                        and wh.hour_utc = m.hour_utc
     join services s on s.department = m.department
                    and s.service_source_value = m.service_source_value
     where m.hour_utc >= s.first_call_hour_utc
@@ -72,7 +85,7 @@ slot_average as (
            coalesce(c.calls, 0)::numeric / e.n_hours as expected_calls
     from eligible_hours e
     cross join {{ ref('dim_area') }} a
-    left join training_calls c on c.department = e.department
+    left join window_calls c on c.department = e.department
                               and c.service_source_value = e.service_source_value
                               and c.area = a.area
                               and c.hour_of_week = e.hour_of_week
@@ -116,10 +129,12 @@ select
     s.service_name::text                     as service_name,
     r.area::text                             as area,
     r.expected_calls::numeric                as expected_calls,
-    p.training_start_year::integer           as training_start_year,
-    p.training_end_year::integer             as training_end_year,
+    w.window_start_date::date                as window_start_date,
+    w.window_end_date::date                  as window_end_date,
+    w.window_weeks::integer                  as window_weeks,
     p.as_of_date::date                       as as_of_date
 from all_rows r
 join services s on s.department = r.department
                and s.service_source_value = r.service_source_value
+join outlook_window w on w.department = r.department
 cross join params p
