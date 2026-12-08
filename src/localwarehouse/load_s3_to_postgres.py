@@ -28,7 +28,7 @@ from psycopg.types.json import Jsonb
 
 from src.config import load_config
 from src.ops.jsonlog import log_event
-from src.ops.run_log import record_step_metrics, short_error
+from src.ops.run_log import record_step_metrics, short_error, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -163,12 +163,17 @@ def main(argv=None):
 
     config = load_config()
     bucket = config["aws"]["bucket"]
-    s3 = boto3.client("s3", region_name=config["aws"]["region"])   # default credential chain (PR-01)
+    s3 = boto3.client("s3", region_name=config["aws"]["region"])   # default credential chain
     sources = SOURCES if args.source == "all" else (args.source,)
 
     with pg_connect() as conn:
         ensure_schema(conn)
         for source in sources:
+            # Per-source run-log row: this source's own start, and its end once committed.
+            # The task's end callback sets its status: 'success' with an end time, otherwise
+            # the task's status (the source was cut off by a failure).
+            started_at = utc_now()
+            record_step_metrics(source, started_at_utc=started_at)
             log_event("load_start", f"{source}: load started", source=source)
             try:
                 summary = load_source(conn, s3, bucket, source)
@@ -176,8 +181,9 @@ def main(argv=None):
                 log_event("load_failed", f"{source}: load failed", level="ERROR",
                           source=source, reason=short_error(error))
                 raise
-            # per-source metric row; the task status is on the source 'all' row (decision 4A)
-            record_step_metrics(source, rows_out=summary["rows"])
+            ended_at = utc_now()
+            record_step_metrics(source, rows_out=summary["rows"], ended_at_utc=ended_at,
+                                duration_s=(ended_at - started_at).total_seconds())
             log_event("load_summary", f"{source}: load done", source=source,
                       files=summary["files"], files_loaded=summary["loaded"],
                       files_skipped=summary["skipped"], rows_out=summary["rows"])
