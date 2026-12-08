@@ -547,6 +547,224 @@ models:
       - name: class_hours_warning
         description: true when the difference exceeds var weather_class_hours_warning_pct (2 %, provisional, G3). A dbt test warns, never errors.
 
+  - name: weather_effect_selection
+    description: >
+      The weather effect applied to an hour, for every service and every combination of
+      rain class and gust class (one row per service × rain class × gust class). The
+      weather-adjusted outlook and the backtest analysis join this table on service and
+      classes, so the selection rules are written only here. Per factor: an effect of
+      mart_weather_impact matches the hour's class when it is the same class, or when the
+      effect includes higher classes and the hour's class is at or above it (warning
+      gusts get the advisory effect); only department and service effects of the row's
+      service apply, call-type effects never do; the most specific level wins (service
+      before department); of the full-period and out-of-sample values the one with the
+      smaller absolute value is used, keeping its sign, and opposite signs mean no effect
+      for that factor (sign conflict). Rain and gust in the same hour were never measured
+      together, so only the effect with the larger absolute value is applied.
+      Key: department + service_source_value + rain_class + gust_class. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests: [not_null]
+      - name: service_source_value
+        data_type: text
+        description: Service as in dim_service.source_value; part of the key.
+        data_tests: [not_null]
+      - name: service_name
+        data_type: text
+        description: Service display name from dim_service.
+        data_tests: [not_null]
+      - name: rain_class
+        data_type: text
+        description: Rain class of the hour; part of the key.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_rain_class')
+                field: rain_class
+      - name: gust_class
+        data_type: text
+        description: Gust class of the hour; part of the key.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_gust_class')
+                field: gust_class
+      - name: selected_effect_pct
+        data_type: numeric
+        description: The effect applied, in percent of the baseline; null when no effect applies.
+      - name: effect_factor
+        data_type: text
+        description: rain or gust, the factor of the applied effect; null when none applies.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['rain', 'gust']
+      - name: effect_class
+        data_type: text
+        description: The class the applied effect was measured for (advisory for warning-gust hours).
+      - name: effect_source_level
+        data_type: text
+        description: department or service, the level of the applied effect in mart_weather_impact.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['department', 'service']
+      - name: effect_source_name
+        data_type: text
+        description: target_name of the applied effect in mart_weather_impact.
+      - name: effect_value_used
+        data_type: text
+        description: full period or out of sample, the value of the effect that was used.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['full period', 'out of sample']
+      - name: has_sign_conflict
+        data_type: boolean
+        description: >
+          true when the matching effect of rain or gust has full-period and out-of-sample
+          values with opposite signs. That factor is then not applied; the other factor
+          can still be.
+        data_tests: [not_null]
+      - name: selection_reason
+        data_type: text
+        description: >
+          Why this effect was chosen (larger of rain and gust; most specific level;
+          smaller of full and out-of-sample) or why none applies (sign conflict - not
+          applied; heavy rain - no measured effect, for a class above every measured
+          class; call-type effect not applied; no measured effect for this service; no
+          flagged class). The first matching reason in this order is given.
+        data_tests: [not_null]
+
+  - name: mart_outlook_weather_adjusted
+    description: >
+      The baseline outlook with a weather adjustment from the forecast. Same rows as
+      mart_outlook_hourly (one row per hour × service × area, including Citywide), whose
+      columns are copied unchanged. The forecast is one single download for the whole
+      outlook, the latest in fct_weather_forecast_hour; its rain and gust class of each
+      hour are applied to every area (one weather value citywide). The effect comes from
+      weather_effect_selection and is applied only when the hour is in that download and
+      the lead time, from the download's local date to the hour's local date, is at most
+      4 days (var outlook_weather_max_lead_days); other rows stay at baseline.
+      adjusted_expected_calls = expected_calls × (1 + selected_effect_pct / 100).
+      Known limitation: a past adjusted outlook cannot be fully rebuilt, because the
+      baseline is rebuilt from each build date and not stored per build day.
+      Key: hour_utc + department + service_source_value + area. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: Outlook hour in UTC; part of the key. As in mart_outlook_hourly.
+        data_tests: [not_null]
+      - name: hour_local
+        data_type: timestamp without time zone
+        description: San Francisco local hour. As in mart_outlook_hourly.
+      - name: date_local
+        data_type: date
+        description: Local date. As in mart_outlook_hourly.
+      - name: hour_of_week
+        data_type: integer
+        description: Hour-of-week slot of the baseline. As in mart_outlook_hourly.
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests: [not_null]
+      - name: service_source_value
+        data_type: text
+        description: Service as in dim_service.source_value; part of the key.
+        data_tests: [not_null]
+      - name: service_name
+        data_type: text
+        description: Service display name.
+      - name: area
+        data_type: text
+        description: One of the 42 areas, or Citywide; part of the key.
+        data_tests: [not_null]
+      - name: expected_calls
+        data_type: numeric
+        description: Baseline expected calls, unchanged from mart_outlook_hourly.
+        data_tests: [not_null]
+      - name: training_start_year
+        data_type: integer
+        description: As in mart_outlook_hourly.
+      - name: training_end_year
+        data_type: integer
+        description: As in mart_outlook_hourly.
+      - name: as_of_date
+        data_type: date
+        description: Build date; the outlook starts the day after. As in mart_outlook_hourly.
+      - name: forecast_fetched_at_utc
+        data_type: timestamp with time zone
+        description: The forecast download used for the whole outlook (the latest); null only when there is no download.
+      - name: forecast_day_number
+        data_type: integer
+        description: Outlook day, 1 = the first outlook day (as_of_date + 1) … 7.
+        data_tests: [not_null]
+      - name: forecast_lead_days
+        data_type: integer
+        description: Local date of the hour minus the local date of the download.
+      - name: precipitation_mm
+        data_type: numeric
+        description: Forecast precipitation in the hour (value labelled h+1); null when the hour is not in the download.
+      - name: wind_gusts_10m_kmh
+        data_type: numeric
+        description: Forecast maximum gust in the hour (value labelled h+1); null when the hour is not in the download.
+      - name: rain_class
+        data_type: text
+        description: Forecast rain class of the hour; null when the hour is not in the download.
+      - name: gust_class
+        data_type: text
+        description: Forecast gust class of the hour; null when the hour is not in the download.
+      - name: selected_effect_pct
+        data_type: numeric
+        description: The applied effect in percent; null when the row stays at baseline.
+      - name: effect_factor
+        data_type: text
+        description: rain or gust; null when no effect is applied.
+      - name: effect_class
+        data_type: text
+        description: The class the applied effect was measured for.
+      - name: effect_source_level
+        data_type: text
+        description: department or service.
+      - name: effect_source_name
+        data_type: text
+        description: target_name of the applied effect in mart_weather_impact.
+      - name: effect_value_used
+        data_type: text
+        description: full period or out of sample.
+      - name: has_sign_conflict
+        data_type: boolean
+        description: From weather_effect_selection; false when the hour is not in the forecast or beyond the lead time.
+        data_tests: [not_null]
+      - name: selection_reason
+        data_type: text
+        description: >
+          not in forecast; beyond 4-day forecast lead; otherwise the reason from
+          weather_effect_selection.
+        data_tests: [not_null]
+      - name: value_type
+        data_type: text
+        description: adjusted when an effect is applied, otherwise baseline.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['baseline', 'adjusted']
+      - name: adjusted_expected_calls
+        data_type: numeric
+        description: expected_calls × (1 + selected_effect_pct / 100); equal to expected_calls on baseline rows.
+        data_tests: [not_null]
+
 unit_tests:
   - name: weather_demand_fills_gaps_skips_fallback
     model: mart_weather_demand_hourly
@@ -587,3 +805,227 @@ unit_tests:
         - {hour_utc: '2025-11-02 07:00:00+00', service_name: EMS, demand_calls: 3, rain_class: none, rain_class_sort_order: 1, gust_class: below advisory, gust_class_sort_order: 1}
         - {hour_utc: '2025-11-02 10:00:00+00', service_name: EMS, demand_calls: 0, rain_class: moderate, rain_class_sort_order: 4, gust_class: advisory, gust_class_sort_order: 2}
         - {hour_utc: '2025-11-02 10:00:00+00', service_name: HEART, demand_calls: 1, rain_class: moderate, rain_class_sort_order: 4, gust_class: advisory, gust_class_sort_order: 2}
+
+  - name: selection_smaller_magnitude_keeps_sign
+    model: weather_effect_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: none, sort_order: 1}
+          - {rain_class: moderate, sort_order: 4}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: department, target_name: Fire/EMS, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: -12.0, effect_out_of_sample_pct: -5.0}
+    expect:
+      rows:
+        - {rain_class: none, gust_class: below advisory, selected_effect_pct: null, effect_value_used: null, has_sign_conflict: false, selection_reason: no flagged class}
+        - {rain_class: moderate, gust_class: below advisory, selected_effect_pct: -5.0, effect_value_used: out of sample, has_sign_conflict: false, selection_reason: smaller of full and out-of-sample}
+
+  - name: selection_sign_conflict_not_applied
+    model: weather_effect_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: moderate, sort_order: 4}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+          - {gust_class: advisory, sort_order: 2}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: department, target_name: Fire/EMS, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 10.0, effect_out_of_sample_pct: -4.0}
+          - {target_level: department, target_name: Fire/EMS, factor: gust, class: advisory, class_sort_order: 2, includes_higher_classes: true, effect_full_pct: 22.4, effect_out_of_sample_pct: 7.8}
+    expect:
+      rows:
+        - {rain_class: moderate, gust_class: below advisory, selected_effect_pct: null, effect_factor: null, has_sign_conflict: true, selection_reason: sign conflict - not applied}
+        - {rain_class: moderate, gust_class: advisory, selected_effect_pct: 7.8, effect_factor: gust, has_sign_conflict: true, selection_reason: smaller of full and out-of-sample}
+
+  - name: selection_most_specific_level_wins
+    model: weather_effect_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+          - {department: Fire/EMS, source_value: Traffic Collision, service_name: Traffic Collision}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: moderate, sort_order: 4}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: department, target_name: Fire/EMS, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 11.8, effect_out_of_sample_pct: 13.9}
+          - {target_level: service, target_name: Traffic Collision, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 30.7, effect_out_of_sample_pct: 34.8}
+    expect:
+      rows:
+        - {service_name: EMS, selected_effect_pct: 11.8, effect_source_level: department, effect_source_name: Fire/EMS, effect_value_used: full period, selection_reason: smaller of full and out-of-sample}
+        - {service_name: Traffic Collision, selected_effect_pct: 30.7, effect_source_level: service, effect_source_name: Traffic Collision, effect_value_used: full period, selection_reason: most specific level}
+
+  - name: selection_call_type_effect_not_applied
+    model: weather_effect_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: Fire, service_name: Fire}
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+          - {department: Police, source_value: Police, service_name: Police}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: very light, sort_order: 2}
+          - {rain_class: moderate, sort_order: 4}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: call_type, target_name: Electrical Hazard, parent_service: Fire, factor: rain, class: very light, class_sort_order: 2, includes_higher_classes: false, effect_full_pct: 35.9, effect_out_of_sample_pct: 31.3}
+          - {target_level: call_type, target_name: Electrical Hazard, parent_service: Fire, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 280.6, effect_out_of_sample_pct: 677.6}
+          - {target_level: department, target_name: Fire/EMS, parent_service: null, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 11.8, effect_out_of_sample_pct: 13.9}
+    expect:
+      rows:
+        - {service_name: Fire, rain_class: very light, selected_effect_pct: null, effect_source_level: null, selection_reason: call-type effect not applied}
+        - {service_name: EMS, rain_class: very light, selected_effect_pct: null, effect_source_level: null, selection_reason: no flagged class}
+        - {service_name: Police, rain_class: very light, selected_effect_pct: null, effect_source_level: null, selection_reason: no flagged class}
+        - {service_name: Fire, rain_class: moderate, selected_effect_pct: 11.8, effect_source_level: department, selection_reason: smaller of full and out-of-sample}
+        - {service_name: EMS, rain_class: moderate, selected_effect_pct: 11.8, effect_source_level: department, selection_reason: smaller of full and out-of-sample}
+        - {service_name: Police, rain_class: moderate, selected_effect_pct: null, effect_source_level: null, selection_reason: no measured effect for this service}
+
+  - name: selection_larger_of_rain_and_gust
+    model: weather_effect_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: moderate, sort_order: 4}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: advisory, sort_order: 2}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: department, target_name: Fire/EMS, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 11.8, effect_out_of_sample_pct: 13.9}
+          - {target_level: department, target_name: Fire/EMS, factor: gust, class: advisory, class_sort_order: 2, includes_higher_classes: false, effect_full_pct: -20.0, effect_out_of_sample_pct: -15.0}
+    expect:
+      rows:
+        - {rain_class: moderate, gust_class: advisory, selected_effect_pct: -15.0, effect_factor: gust, effect_class: advisory, effect_value_used: out of sample, selection_reason: larger of rain and gust}
+
+  - name: selection_warning_uses_advisory_effect
+    model: weather_effect_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: none, sort_order: 1}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+          - {gust_class: advisory, sort_order: 2}
+          - {gust_class: warning, sort_order: 3}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: department, target_name: Fire/EMS, factor: gust, class: advisory, class_sort_order: 2, includes_higher_classes: true, effect_full_pct: 22.4, effect_out_of_sample_pct: 7.8}
+    expect:
+      rows:
+        - {gust_class: below advisory, selected_effect_pct: null, effect_class: null, selection_reason: no flagged class}
+        - {gust_class: advisory, selected_effect_pct: 7.8, effect_class: advisory, selection_reason: smaller of full and out-of-sample}
+        - {gust_class: warning, selected_effect_pct: 7.8, effect_class: advisory, selection_reason: smaller of full and out-of-sample}
+
+  - name: selection_heavy_rain_no_effect
+    model: weather_effect_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: moderate, sort_order: 4}
+          - {rain_class: heavy, sort_order: 5}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: department, target_name: Fire/EMS, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 11.8, effect_out_of_sample_pct: 13.9}
+    expect:
+      rows:
+        - {rain_class: moderate, selected_effect_pct: 11.8, selection_reason: smaller of full and out-of-sample}
+        - {rain_class: heavy, selected_effect_pct: null, selection_reason: heavy rain - no measured effect}
+
+  - name: outlook_applies_forecast_classes
+    model: mart_outlook_weather_adjusted
+    given:
+      - input: ref('mart_outlook_hourly')
+        rows:
+          - {hour_utc: '2026-12-08 18:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+          - {hour_utc: '2026-12-08 19:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+          - {hour_utc: '2026-12-08 20:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+          - {hour_utc: '2026-12-08 21:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+          - {hour_utc: '2026-12-08 22:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+          - {hour_utc: '2026-12-08 18:00:00+00', date_local: '2026-12-08', department: Police, service_source_value: Police, area: Citywide, expected_calls: 4, as_of_date: '2026-12-07'}
+      - input: ref('fct_weather_forecast_hour')
+        format: sql
+        rows: |
+            select '2026-12-07 14:30:00+00'::timestamptz as fetched_at_utc, '2026-12-08 18:00:00+00'::timestamptz as hour_utc, null::numeric as precipitation_mm, null::numeric as wind_gusts_10m_kmh, 'moderate'::text as rain_class, 'below advisory'::text as gust_class
+            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-08 19:00:00+00'::timestamptz, null::numeric, null::numeric, 'none'::text, 'advisory'::text
+            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-08 20:00:00+00'::timestamptz, null::numeric, null::numeric, 'none'::text, 'warning'::text
+            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-08 21:00:00+00'::timestamptz, null::numeric, null::numeric, 'heavy'::text, 'below advisory'::text
+            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-08 22:00:00+00'::timestamptz, null::numeric, null::numeric, 'moderate'::text, 'advisory'::text
+      - input: ref('weather_effect_selection')
+        format: sql
+        rows: |
+            select 'Fire/EMS'::text as department, 'EMS'::text as service_source_value, 'moderate'::text as rain_class, 'below advisory'::text as gust_class, 11.8::numeric as selected_effect_pct, 'rain'::text as effect_factor, 'moderate'::text as effect_class, 'department'::text as effect_source_level, 'Fire/EMS'::text as effect_source_name, 'full period'::text as effect_value_used, false as has_sign_conflict, 'smaller of full and out-of-sample'::text as selection_reason
+            union all select 'Fire/EMS'::text, 'EMS'::text, 'none'::text, 'advisory'::text, 7.8::numeric, 'gust'::text, 'advisory'::text, 'department'::text, 'Fire/EMS'::text, 'full period'::text, false, 'smaller of full and out-of-sample'::text
+            union all select 'Fire/EMS'::text, 'EMS'::text, 'none'::text, 'warning'::text, 7.8::numeric, 'gust'::text, 'advisory'::text, 'department'::text, 'Fire/EMS'::text, 'full period'::text, false, 'smaller of full and out-of-sample'::text
+            union all select 'Fire/EMS'::text, 'EMS'::text, 'heavy'::text, 'below advisory'::text, null::numeric, null::text, null::text, null::text, null::text, null::text, false, 'heavy rain - no measured effect'::text
+            union all select 'Fire/EMS'::text, 'EMS'::text, 'moderate'::text, 'advisory'::text, 11.8::numeric, 'rain'::text, 'moderate'::text, 'department'::text, 'Fire/EMS'::text, 'full period'::text, false, 'larger of rain and gust'::text
+            union all select 'Police'::text, 'Police'::text, 'moderate'::text, 'below advisory'::text, null::numeric, null::text, null::text, null::text, null::text, null::text, false, 'no measured effect for this service'::text
+    expect:
+      rows:
+        - {hour_utc: '2026-12-08 18:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: smaller of full and out-of-sample}
+        - {hour_utc: '2026-12-08 19:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: advisory, value_type: adjusted, adjusted_expected_calls: '10.78000000000000000000', selection_reason: smaller of full and out-of-sample}
+        - {hour_utc: '2026-12-08 20:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: advisory, value_type: adjusted, adjusted_expected_calls: '10.78000000000000000000', selection_reason: smaller of full and out-of-sample}
+        - {hour_utc: '2026-12-08 21:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: null, value_type: baseline, adjusted_expected_calls: '10.00000000000000000000', selection_reason: heavy rain - no measured effect}
+        - {hour_utc: '2026-12-08 22:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: larger of rain and gust}
+        - {hour_utc: '2026-12-08 18:00:00+00', service_source_value: Police, forecast_day_number: 1, forecast_lead_days: 1, effect_class: null, value_type: baseline, adjusted_expected_calls: '4.00000000000000000000', selection_reason: no measured effect for this service}
+
+  - name: outlook_lead_and_forecast_coverage
+    model: mart_outlook_weather_adjusted
+    given:
+      - input: ref('mart_outlook_hourly')
+        rows:
+          - {hour_utc: '2026-12-08 18:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+          - {hour_utc: '2026-12-11 18:00:00+00', date_local: '2026-12-11', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+          - {hour_utc: '2026-12-12 18:00:00+00', date_local: '2026-12-12', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+          - {hour_utc: '2026-12-14 18:00:00+00', date_local: '2026-12-14', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
+      - input: ref('fct_weather_forecast_hour')
+        format: sql
+        rows: |
+            select '2026-12-07 14:30:00+00'::timestamptz as fetched_at_utc, '2026-12-08 18:00:00+00'::timestamptz as hour_utc, null::numeric as precipitation_mm, null::numeric as wind_gusts_10m_kmh, 'moderate'::text as rain_class, 'below advisory'::text as gust_class
+            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-11 18:00:00+00'::timestamptz, null::numeric, null::numeric, 'moderate'::text, 'below advisory'::text
+            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-12 18:00:00+00'::timestamptz, null::numeric, null::numeric, 'moderate'::text, 'below advisory'::text
+            union all select '2026-12-06 14:30:00+00'::timestamptz, '2026-12-08 18:00:00+00'::timestamptz, null::numeric, null::numeric, 'none'::text, 'below advisory'::text
+            union all select '2026-12-06 14:30:00+00'::timestamptz, '2026-12-14 18:00:00+00'::timestamptz, null::numeric, null::numeric, 'moderate'::text, 'below advisory'::text
+      - input: ref('weather_effect_selection')
+        format: sql
+        rows: |
+            select 'Fire/EMS'::text as department, 'EMS'::text as service_source_value, 'moderate'::text as rain_class, 'below advisory'::text as gust_class, 11.8::numeric as selected_effect_pct, 'rain'::text as effect_factor, 'moderate'::text as effect_class, 'department'::text as effect_source_level, 'Fire/EMS'::text as effect_source_name, 'full period'::text as effect_value_used, false as has_sign_conflict, 'smaller of full and out-of-sample'::text as selection_reason
+            union all select 'Fire/EMS'::text, 'EMS'::text, 'none'::text, 'below advisory'::text, null::numeric, null::text, null::text, null::text, null::text, null::text, false, 'no flagged class'::text
+    expect:
+      rows:
+        - {hour_utc: '2026-12-08 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 1, forecast_lead_days: 1, rain_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: smaller of full and out-of-sample}
+        - {hour_utc: '2026-12-11 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 4, forecast_lead_days: 4, rain_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: smaller of full and out-of-sample}
+        - {hour_utc: '2026-12-12 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 5, forecast_lead_days: 5, rain_class: moderate, value_type: baseline, adjusted_expected_calls: '10.00000000000000000000', selection_reason: beyond 4-day forecast lead}
+        - {hour_utc: '2026-12-14 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 7, forecast_lead_days: 7, rain_class: null, value_type: baseline, adjusted_expected_calls: '10.00000000000000000000', selection_reason: not in forecast}
