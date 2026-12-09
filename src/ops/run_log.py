@@ -12,7 +12,8 @@ ops.run_log
                         the ingest task's source); at the end of a task they also set the
                         status of that attempt's per-source rows (close_source_rows_sql)
     pipeline steps      metrics (rows, watermarks, api_calls, source_run_id) and, on
-                        per-source rows only, the source's own start, end and duration;
+                        per-source rows only, the source's own start, end and duration
+                        and the ingest's schema warnings (schema_warnings);
                         never status (a status key is refused with ValueError)
   Every write is an upsert on the key, so the order of writers does not matter.
 
@@ -36,6 +37,8 @@ METRIC_COLUMNS = ("rows_in", "rows_out", "rows_rejected", "watermark_before",
                   "watermark_after", "api_calls", "source_run_id")
 # A step may write these only on a per-source row: the task row's times belong to the callbacks.
 SOURCE_TIME_COLUMNS = ("started_at_utc", "ended_at_utc", "duration_s")
+# Ingest steps only, per-source row: columns that differed from the expected list.
+SOURCE_NOTE_COLUMNS = ("schema_warnings",)
 SOURCE_FINISHED_STATUS = "success"
 ERROR_MAX_CHARS = 500
 CONNECT_TIMEOUT_S = 5
@@ -58,6 +61,7 @@ CREATE TABLE IF NOT EXISTS ops.run_log (
     watermark_after   text,
     api_calls         integer,
     source_run_id     text,
+    schema_warnings   text,
     error             text,
     PRIMARY KEY (run_id, step, source, attempt)
 )
@@ -93,6 +97,11 @@ CREATE TABLE IF NOT EXISTS ops.source_event_hour (
 )
 """
 TABLE_DDLS = (RUN_LOG_DDL, DBT_NODE_RESULT_DDL, SOURCE_EVENT_HOUR_DDL)
+# Columns added after the table first existed: CREATE IF NOT EXISTS leaves an existing
+# table as it is, so each is added here (Postgres; no-op when the column is there).
+ADD_COLUMN_DDLS = (
+    "ALTER TABLE ops.run_log ADD COLUMN IF NOT EXISTS schema_warnings text",
+)
 # Parallel tasks may create the schema at the same moment on the first run:
 # a transaction-level advisory lock serialises the DDL.
 DDL_LOCK = "SELECT pg_advisory_xact_lock(hashtext('ops.run_log ddl'))"
@@ -118,11 +127,12 @@ def pg_connect():
 
 
 def ensure_tables(conn):
-    """Create schema ops and its three tables if missing (idempotent), then commit."""
+    """Create schema ops and its three tables if missing, add newer columns to existing
+    tables (idempotent), then commit."""
     cur = conn.cursor()
     cur.execute(DDL_LOCK)
     cur.execute(SCHEMA_DDL)
-    for ddl in TABLE_DDLS:
+    for ddl in TABLE_DDLS + ADD_COLUMN_DDLS:
         cur.execute(ddl)
     conn.commit()
 
@@ -202,11 +212,11 @@ def close_source_rows_sql(key, status, error=None):
 
 
 def metrics_sql(key, metrics):
-    """Pipeline step: metric columns, plus the time columns on a per-source row.
-    Refuses any other column (no status writes) and time columns on the task row."""
+    """Pipeline step: metric columns, plus the time and note columns on a per-source row.
+    Refuses any other column (no status writes) and time or note columns on the task row."""
     allowed = set(METRIC_COLUMNS)
     if key["source"] != ALL:
-        allowed |= set(SOURCE_TIME_COLUMNS)
+        allowed |= set(SOURCE_TIME_COLUMNS) | set(SOURCE_NOTE_COLUMNS)
     unknown = set(metrics) - allowed
     if unknown:
         raise ValueError(f"not a metric column for source {key['source']!r}: {sorted(unknown)}")

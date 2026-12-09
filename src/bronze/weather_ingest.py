@@ -12,6 +12,10 @@ weather_history (archive API), mode decided ONLY by the watermark:
 weather_forecast (forecast API): every run fetches the next forecast_days days and
   keeps every download. No watermark.
 
+Schema check (src/bronze/schema_check.py): before conversion, the answer's hourly arrays
+must hold 'time' and every hourly variable (else stop, nothing written); an extra array
+is a warning.
+
 Every download is converted from Open-Meteo's column arrays to a JSON list of rows,
 one per hour: hour_utc, the hourly variables, fetched_at_utc, the returned grid point
 (grid_latitude, grid_longitude, grid_elevation) and run_id.
@@ -34,6 +38,7 @@ from datetime import date, datetime, timedelta, timezone
 import requests
 
 from src.bronze.progress import S3BackfillProgress
+from src.bronze.schema_check import SchemaCheck, with_schema_warnings
 from src.bronze.writer import S3BronzeWriter
 from src.config import load_config
 from src.ops.jsonlog import log_event
@@ -131,13 +136,20 @@ def base_params(wcfg):
     }
 
 
-def fetch_history(client, wcfg, start, end, run_id, now):
-    """One archive request start..end (dates, inclusive); future hours dropped.
+def check_payload(schema, payload, window):
+    """Schema check of one API answer: its hourly array names are the columns."""
+    schema.check_columns((payload.get("hourly") or {}).keys(), window)
+    schema.finish_batch(window)
+
+
+def fetch_history(client, wcfg, start, end, run_id, now, schema):
+    """One archive request start..end (dates, inclusive), schema-checked; future hours dropped.
 
     Returns (kept rows, number of hours dropped as future).
     """
     params = dict(base_params(wcfg), start_date=start.isoformat(), end_date=end.isoformat())
     payload = client.get(wcfg["history_url"], params)
+    check_payload(schema, payload, f"{start}..{end}")
     rows = to_rows(payload, wcfg["hourly_variables"], now, run_id)
     kept = drop_future_hours(rows, now)
     return kept, len(rows) - len(kept)
@@ -148,7 +160,7 @@ def year_is_complete(entry, year, current_year):
     return entry is not None and (entry["end_date"] == f"{year}-12-31" or year == current_year)
 
 
-def run_history_backfill(wcfg, client, writer, progress, wm_store, run_id, now):
+def run_history_backfill(wcfg, client, writer, progress, wm_store, run_id, now, schema):
     """One request per year; resumes at the next year not yet saved."""
     current_year = now.year
     prog = progress.read(HISTORY) or {
@@ -168,7 +180,7 @@ def run_history_backfill(wcfg, client, writer, progress, wm_store, run_id, now):
         start = date(year, 1, 1)
         end = date(year, 12, 31) if year < current_year else now.date()
         calls_before = client.calls
-        rows, dropped = fetch_history(client, wcfg, start, end, run_id, now)
+        rows, dropped = fetch_history(client, wcfg, start, end, run_id, now, schema)
         calls = client.calls - calls_before
         key = writer.write_file(rows, f"backfill/run_{run_id}", f"year={year}.json",
                                 f"{start}..{end}", api_calls=calls)
@@ -190,15 +202,17 @@ def run_history_backfill(wcfg, client, writer, progress, wm_store, run_id, now):
     progress.write(HISTORY, prog)
     print(f"{HISTORY}: BACKFILL COMPLETE | watermark -> {newest} | "
           f"api_calls this run {client.calls - calls_before_run}")
-    return {"rows_in": rows_in, "rows_out": rows_out, "watermark_before": None,
-            "watermark_after": newest, "source_run_id": run_id}
+    return with_schema_warnings({"rows_in": rows_in, "rows_out": rows_out,
+                                 "watermark_before": None, "watermark_after": newest,
+                                 "source_run_id": run_id}, schema)
 
 
-def run_history_incremental(wcfg, client, writer, wm_store, run_id, load_date, old, now):
+def run_history_incremental(wcfg, client, writer, wm_store, run_id, load_date, old, now,
+                            schema):
     """From (watermark − overlap_days) to today; watermark moves after file + manifest."""
     start = history_window_start(old, wcfg["overlap_days"])
     calls_before = client.calls
-    rows, dropped = fetch_history(client, wcfg, start, now.date(), run_id, now)
+    rows, dropped = fetch_history(client, wcfg, start, now.date(), run_id, now, schema)
     calls = client.calls - calls_before
     writer.write_page(rows, f"load_date={load_date}/run_{run_id}", 1,
                       f"{start}..{now.date()}", api_calls=calls)
@@ -208,23 +222,25 @@ def run_history_incremental(wcfg, client, writer, wm_store, run_id, load_date, o
     print(f"{HISTORY}: INCREMENTAL {start}..{now.date()} | rows {n} | "
           f"future hours dropped {dropped} | "
           f"watermark {old} -> {new} | api_calls {calls} | {key}")
-    return {"rows_in": n + dropped, "rows_out": n, "watermark_before": old,
-            "watermark_after": new, "source_run_id": run_id}
+    return with_schema_warnings({"rows_in": n + dropped, "rows_out": n,
+                                 "watermark_before": old, "watermark_after": new,
+                                 "source_run_id": run_id}, schema)
 
 
-def run_forecast(wcfg, client, writer, run_id, load_date, now):
-    """Next forecast_days days; every download kept; no watermark."""
+def run_forecast(wcfg, client, writer, run_id, load_date, now, schema):
+    """Next forecast_days days, schema-checked; every download kept; no watermark."""
     params = dict(base_params(wcfg), forecast_days=wcfg["forecast_days"])
     calls_before = client.calls
     payload = client.get(wcfg["forecast_url"], params)
     calls = client.calls - calls_before
+    check_payload(schema, payload, f"forecast_days={wcfg['forecast_days']}")
     rows = to_rows(payload, wcfg["hourly_variables"], now, run_id)
     writer.write_page(rows, f"load_date={load_date}/run_{run_id}", 1,
                       f"forecast_days={wcfg['forecast_days']}", api_calls=calls)
     key, n = writer.flush_manifest(f"run_{run_id}.jsonl")
     print(f"{FORECAST}: rows {n} | api_calls {calls} | grid "
           f"({payload['latitude']}, {payload['longitude']}, {payload['elevation']} m) | {key}")
-    return {"rows_in": n, "rows_out": n, "source_run_id": run_id}
+    return with_schema_warnings({"rows_in": n, "rows_out": n, "source_run_id": run_id}, schema)
 
 
 def main():
@@ -239,23 +255,24 @@ def main():
     run_id, load_date = now.strftime("%Y%m%dT%H%MZ"), now.strftime("%Y-%m-%d")
     client = OpenMeteoClient()
     writer = S3BronzeWriter(bucket, args.source, run_id, load_date)
+    schema = SchemaCheck.from_config(config, args.source)
     started = time.monotonic()
     log_event("ingest_start", f"{args.source}: ingest started", source=args.source,
               source_run_id=run_id)
 
     try:
         if args.source == FORECAST:
-            metrics = run_forecast(wcfg, client, writer, run_id, load_date, now)
+            metrics = run_forecast(wcfg, client, writer, run_id, load_date, now, schema)
         else:
             wm_store = S3WatermarkStore(bucket, config["state"]["s3_prefix"])
             old = wm_store.read(HISTORY)
             if old is None:
                 progress = S3BackfillProgress(bucket, config["state"]["s3_prefix"])
                 metrics = run_history_backfill(wcfg, client, writer, progress, wm_store,
-                                               run_id, now)
+                                               run_id, now, schema)
             else:
                 metrics = run_history_incremental(wcfg, client, writer, wm_store, run_id,
-                                                  load_date, old, now)
+                                                  load_date, old, now, schema)
     except Exception as error:
         log_event("ingest_failed", f"{args.source}: ingest failed", level="ERROR",
                   source=args.source, source_run_id=run_id, api_calls=client.calls,

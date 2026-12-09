@@ -8,8 +8,10 @@ import pytest
 from src import soda_client
 from src.bronze import ingest
 from src.bronze import weather_ingest as wi
+from src.bronze.schema_check import SchemaCheck
 from src.localwarehouse import load_s3_to_postgres as loader
-from tests.test_weather_ingest import NOW, WCFG, FakeClient, FakeStore, FakeWriter
+from tests.test_weather_ingest import (NOW, WCFG, FakeClient, FakeStore, FakeWriter,
+                                       weather_schema)
 
 
 class FakeResponse:
@@ -45,7 +47,8 @@ def test_soda_incremental_returns_its_metrics():
     ds = {"id": "x", "overlap_days": 2, "key": "cad_number"}
     store, writer = FakeStore("2026-12-01T00:00:00.000"), FakeWriter()
     metrics = ingest.run_incremental("police", ds, SodaFake(), store, writer, "R7",
-                                     "2026-12-02", store.value)
+                                     "2026-12-02", store.value,
+                                     SchemaCheck("police", ["data_loaded_at"], []))
     assert metrics == {"rows_in": 3, "rows_out": 3, "watermark_before": "2026-12-01T00:00:00.000",
                        "watermark_after": "2026-12-02T07:00:00.000", "source_run_id": "R7"}
 
@@ -54,14 +57,16 @@ def test_weather_history_rows_in_counts_dropped_future_hours():
     """Input: 2 hours returned, 1 after the fetch time. Expected: rows_in 2, rows_out 1."""
     store = FakeStore("2017-02-27T23:00:00Z")
     metrics = wi.run_history_incremental(WCFG, FakeClient(), FakeWriter(), store, "R1",
-                                         "2017-03-01", store.value, NOW)
+                                         "2017-03-01", store.value, NOW,
+                                         weather_schema())
     assert metrics == {"rows_in": 2, "rows_out": 1, "watermark_before": "2017-02-27T23:00:00Z",
                        "watermark_after": "2017-03-01T10:00:00Z", "source_run_id": "R1"}
 
 
 def test_weather_forecast_metrics_have_no_watermark():
     """Input: one forecast download of 2 hours. Expected: rows 2 / 2, no watermark keys."""
-    metrics = wi.run_forecast(WCFG, FakeClient(), FakeWriter(), "R1", "2017-03-01", NOW)
+    metrics = wi.run_forecast(WCFG, FakeClient(), FakeWriter(), "R1", "2017-03-01", NOW,
+                              weather_schema("weather_forecast"))
     assert metrics == {"rows_in": 2, "rows_out": 2, "source_run_id": "R1"}
 
 
