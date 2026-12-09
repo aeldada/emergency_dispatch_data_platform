@@ -106,9 +106,14 @@ models:
       dispatch-to-arrival (d2a, dispatch to first unit on scene). Fire/EMS = all
       calls; police = 911 calls only (no split by agency; service is always 'All').
       Police priorities Other and I count only in All: they are included in the
-      priority 'All' rows but have no rows of their own. Per metric the calls are counted in a chain: n_both (both times exist)
-      = n_invalid_order + n_zero + n_used. Zero-second durations are counted but left
-      out of median and p90, which use only durations above 0 s and are rounded to
+      priority 'All' rows but have no rows of their own. Per metric, a call whose two times
+      are both present but in the wrong order (on scene before received for c2a, on scene
+      before dispatch for d2a; fire/EMS: first dispatched unit) is excluded: it is left out
+      of every count, coverage, median and p90 of that metric and counted only in
+      *_n_excluded_invalid_order. It stays in n_total and in the other metric if that one
+      is valid. Per metric the calls are counted in a chain: n_total =
+      n_excluded_invalid_order + *_n_total, and *_n_both (valid, both times exist) = n_zero
+      + n_used. Zero-second durations are counted but left out of median and p90, which use only durations above 0 s and are rounded to
       1 decimal. No row = no calls in
       that combination. Medians and p90 cannot be added or averaged: never combine
       them across rows; use the row of the level you need.
@@ -178,15 +183,24 @@ models:
           - not_null
       - name: n_total
         data_type: integer
-        description: Calls in this combination (fire/EMS all calls; police 911 calls).
+        description: >
+          Calls in this combination (fire/EMS all calls; police 911 calls), excluded calls
+          included: a plain call count, not a response-time count.
         data_tests:
           - not_null
+      - name: c2a_n_excluded_invalid_order
+        data_type: integer
+        description: >
+          Calls with both times but on-scene before received (order not valid). They are left out
+          of every other c2a_ column; shown here only.
+      - name: c2a_n_total
+        data_type: integer
+        description: >
+          Valid calls for call-to-arrival: n_total minus c2a_n_excluded_invalid_order. The
+          basis of c2a_coverage_pct.
       - name: c2a_n_both
         data_type: integer
-        description: Calls with both received and on-scene time, regardless of order.
-      - name: c2a_n_invalid_order
-        data_type: integer
-        description: Calls with both times but on-scene before received (order not valid).
+        description: Valid calls with both received and on-scene time.
       - name: c2a_n_zero
         data_type: integer
         description: Calls with valid order and a duration of 0 s; counted, not in median/p90.
@@ -195,7 +209,9 @@ models:
         description: Calls with valid order and a duration above 0 s; the basis of median/p90.
       - name: c2a_coverage_pct
         data_type: numeric
-        description: 100 × c2a_n_both / n_total, rounded to 2 decimals.
+        description: >
+          Share of valid calls with both timestamps: 100 × c2a_n_both / c2a_n_total,
+          rounded to 2 decimals; NULL when c2a_n_total = 0.
       - name: c2a_median_s
         data_type: numeric
         description: >
@@ -211,12 +227,19 @@ models:
         description: >
           true when c2a_n_used is below var response_time_min_sample (30): median and
           p90 rest on few calls.
+      - name: d2a_n_excluded_invalid_order
+        data_type: integer
+        description: >
+          Calls with both times but on-scene before dispatch (order not valid). They are left out
+          of every other d2a_ column; shown here only.
+      - name: d2a_n_total
+        data_type: integer
+        description: >
+          Valid calls for dispatch-to-arrival: n_total minus d2a_n_excluded_invalid_order. The
+          basis of d2a_coverage_pct.
       - name: d2a_n_both
         data_type: integer
-        description: Calls with both dispatch and on-scene time, regardless of order.
-      - name: d2a_n_invalid_order
-        data_type: integer
-        description: Calls with both times but on-scene before dispatch (order not valid).
+        description: Valid calls with both dispatch and on-scene time.
       - name: d2a_n_zero
         data_type: integer
         description: Calls with valid order and a duration of 0 s; counted, not in median/p90.
@@ -225,7 +248,9 @@ models:
         description: Calls with valid order and a duration above 0 s; the basis of median/p90.
       - name: d2a_coverage_pct
         data_type: numeric
-        description: 100 × d2a_n_both / n_total, rounded to 2 decimals.
+        description: >
+          Share of valid calls with both timestamps: 100 × d2a_n_both / d2a_n_total,
+          rounded to 2 decimals; NULL when d2a_n_total = 0.
       - name: d2a_median_s
         data_type: numeric
         description: >
