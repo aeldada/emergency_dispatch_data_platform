@@ -5,7 +5,8 @@
   ops.dbt_node_result, ops.source_event_hour, bronze.loaded_files), so a dbt build that
   replaces or fails a Silver table can never drop this view with it.
 
-  Latest attempt: status, times, duration, rows moved, watermarks, api calls, error.
+  Latest attempt: status, times, duration, rows moved, watermarks, api calls, schema
+  warnings of an ingest step, error.
   History: last success, attempts, failed attempts and retries (all time and last 7 days).
   dbt steps: models and seeds that ended in error, and tests that failed or errored, in
   the latest attempt (ops.dbt_node_result; NULL for other steps or when none were stored).
@@ -46,6 +47,7 @@ attempts as (
         r.watermark_after,
         r.api_calls,
         r.source_run_id,
+        r.schema_warnings,
         coalesce(r.error, t.error)                       as error
     from run_log as r
     left join run_log as t
@@ -154,6 +156,7 @@ select
     l.watermark_after,
     l.api_calls,
     l.source_run_id,
+    l.schema_warnings                       as latest_schema_warnings,
     l.error                                 as latest_error,
     df.models_failed                        as latest_dbt_models_failed,
     df.tests_failed                         as latest_dbt_tests_failed,

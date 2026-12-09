@@ -6,6 +6,8 @@ Mode is decided ONLY by the watermark:
                      the watermark is written only when ALL of it is done.
 Test scope: --months YYYY-MM ... runs those months only; it writes raw files
 and month manifests but never touches backfill progress or the watermark.
+Schema check (src/bronze/schema_check.py): key columns on every page before it is
+written, non-key and added columns over each whole batch before its manifest.
 
 Run from the repo root:
   python -m src.bronze.ingest
@@ -15,6 +17,7 @@ Run from the repo root:
 import argparse
 from datetime import datetime, timezone
 from src.bronze.progress import S3BackfillProgress
+from src.bronze.schema_check import SchemaCheck, with_schema_warnings
 from src.bronze.writer import S3BronzeWriter
 from src.config import load_config
 from src.ops.jsonlog import log_event
@@ -58,35 +61,44 @@ def month_where(col, month):
     return f"{col} >= '{month}-01T00:00:00' AND {col} < '{next_month(month)}-01T00:00:00'"
 
 
-def fetch_and_write(client, writer, ds, where, order, prefix, window):
-    """Fetch all pages for one window and write them; return (pages, newest)."""
+def fetch_and_write(client, writer, ds, where, order, prefix, window, schema,
+                    key_columns=None):
+    """Fetch all pages for one window, check and write each; return (pages, newest).
+
+    Each page's key columns (all, or `key_columns` when given) are checked before it is
+    written; the whole window is compared with the non-key list after its last page.
+    """
     pages, newest = 0, None
     for rows in client.fetch_where(ds["id"], where, order):
+        schema.check_page(rows, window, key_columns)
         pages += 1
         writer.write_page(rows, prefix, pages, window)
         newest = later(newest, newest_in(rows))
+    schema.finish_batch(window)
     return pages, newest
 
 
-def run_incremental(name, ds, client, wm_store, writer, run_id, load_date, old):
-    """Daily path: since = watermark − overlap → pages → manifest → watermark."""
+def run_incremental(name, ds, client, wm_store, writer, run_id, load_date, old, schema):
+    """Daily path: since = watermark − overlap → checked pages → manifest → watermark."""
     since = window_start(old, ds["overlap_days"])
     newest = old
     pages = 0
     for rows in client.fetch_since(ds["id"], since, ds["key"]):
+        schema.check_page(rows, since)                         # key columns, before the write
         pages += 1
         writer.write_page(rows, f"load_date={load_date}/run_{run_id}", pages, since)
         newest = later(newest, newest_in(rows))
+    schema.finish_batch(since)                                 # non-key and added columns
 
     key, rows = writer.flush_manifest(f"run_{run_id}.jsonl")   # manifest first …
     wm_store.write(name, newest)                               # … then the watermark
     print(f"{name}: INCREMENTAL since {since} | pages {pages} | rows {rows} | "
           f"watermark {old} -> {newest} | {key}")
-    return {"rows_in": rows, "rows_out": rows, "watermark_before": old,
-            "watermark_after": newest, "source_run_id": run_id}
+    return with_schema_warnings({"rows_in": rows, "rows_out": rows, "watermark_before": old,
+                                 "watermark_after": newest, "source_run_id": run_id}, schema)
 
 
-def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_months):
+def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_months, schema):
     """Bootstrap path (watermark None), or a test run limited to some months."""
     col, order = ds["date_column"], ds["key"]
     current = datetime.now(timezone.utc).strftime("%Y-%m")
@@ -95,7 +107,7 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
     if test_months:
         for m in test_months:
             pages, _ = fetch_and_write(client, writer, ds, month_where(col, m), order,
-                                       f"backfill/month={m}", m)
+                                       f"backfill/month={m}", m, schema)
             key, rows = writer.flush_manifest(f"backfill/month={m}.jsonl")
             print(f"{name}: TEST month {m} | pages {pages} | rows {rows} | {key} "
                   f"| progress/watermark untouched")
@@ -117,7 +129,7 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
 
     for m in months_from(start, current):
         pages, newest = fetch_and_write(client, writer, ds, month_where(col, m), order,
-                                        f"backfill/month={m}", m)
+                                        f"backfill/month={m}", m, schema)
         key, rows = writer.flush_manifest(f"backfill/month={m}.jsonl")
         # A month counts as complete only after its pages AND manifest are written.
         prog["last_completed_month"] = m
@@ -127,9 +139,11 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
         print(f"{name}: month {m} | pages {pages} | rows {rows}")
 
     # Rows without a call date belong to no month: fetch them once (X06, P17).
+    # They are kept for quarantine, so only the undated key columns are required here.
     if not prog["null_dates_completed"]:
         pages, newest = fetch_and_write(client, writer, ds, f"{col} IS NULL", order,
-                                        "backfill/undated", "undated")
+                                        "backfill/undated", "undated", schema,
+                                        key_columns=schema.undated_key_columns(col))
         key, rows = writer.flush_manifest("backfill/undated.jsonl")
         prog["null_dates_completed"] = True
         prog["newest_loaded_at"] = later(prog["newest_loaded_at"], newest)
@@ -142,8 +156,9 @@ def run_backfill(name, ds, client, wm_store, progress, writer, run_id, test_mont
     prog["status"] = "complete"
     progress.write(name, prog)
     print(f"{name}: BACKFILL COMPLETE | watermark -> {prog['newest_loaded_at']}")
-    return {"rows_in": total, "rows_out": total, "watermark_before": None,
-            "watermark_after": prog["newest_loaded_at"], "source_run_id": run_id}
+    return with_schema_warnings({"rows_in": total, "rows_out": total, "watermark_before": None,
+                                 "watermark_after": prog["newest_loaded_at"],
+                                 "source_run_id": run_id}, schema)
 
 
 def main():
@@ -165,16 +180,17 @@ def main():
         if args.source and name != args.source:
             continue
         writer = S3BronzeWriter(bucket, name, run_id, load_date)
+        schema = SchemaCheck.from_config(config, name)
         calls_before = client.calls
         log_event("ingest_start", f"{name}: ingest started", source=name, source_run_id=run_id)
         try:
             old = wm_store.read(name)
             if old is not None and not args.months:
                 metrics = run_incremental(name, ds, client, wm_store, writer, run_id,
-                                          load_date, old)
+                                          load_date, old, schema)
             else:
                 metrics = run_backfill(name, ds, client, wm_store, progress, writer, run_id,
-                                       args.months)
+                                       args.months, schema)
         except Exception as error:
             log_event("ingest_failed", f"{name}: ingest failed", level="ERROR", source=name,
                       source_run_id=run_id, reason=short_error(error))

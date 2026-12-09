@@ -22,6 +22,8 @@ models:
           - accepted_values:
               arguments:
                 values: ['own row', 'task row']
+      - name: latest_schema_warnings
+        description: Ingest steps only, latest attempt - columns that differed from the expected list (ops.run_log.schema_warnings). NULL when none, or for other steps.
       - name: latest_dbt_models_failed
         description: dbt steps only, latest attempt - models and seeds that ended in error. NULL for other steps or when no results were stored.
       - name: latest_dbt_tests_failed
@@ -97,7 +99,8 @@ unit_tests:
           - {run_id: r1, step: ingest_police, source: police, attempt: 1, status: up_for_retry,
              started_at_utc: '2026-12-02 14:30:00+00', ended_at_utc: '2026-12-02 14:31:00+00', error: 'HTTPError: 503'}
           - {run_id: r1, step: ingest_police, source: police, attempt: 2, status: success,
-             started_at_utc: '2026-12-02 14:33:00+00', ended_at_utc: '2026-12-02 14:35:00+00', rows_out: 42}
+             started_at_utc: '2026-12-02 14:33:00+00', ended_at_utc: '2026-12-02 14:35:00+00', rows_out: 42,
+             schema_warnings: '2026-11-30T14:30:00.000: added: new_field'}
           - {run_id: r0, step: ingest_police, source: police, attempt: 1, status: failed,
              started_at_utc: '2026-12-01 14:30:00+00', ended_at_utc: '2026-12-01 14:31:00+00'}
       - input: source('bronze', 'loaded_files')
@@ -112,7 +115,8 @@ unit_tests:
     expect:
       rows:
         - {step: ingest_police, source: police, latest_run_id: r1, latest_attempt: 2, latest_status: success,
-           rows_out: 42, attempts_total: 3, failed_total: 1, retries_total: 1,
+           rows_out: 42, latest_schema_warnings: '2026-11-30T14:30:00.000: added: new_field',
+           attempts_total: 3, failed_total: 1, retries_total: 1,
            last_success_at_utc: '2026-12-02 14:35:00+00', latest_dbt_tests_failed: null}
 
   - name: pipeline_health_dbt_failures_and_event_hours

@@ -5,6 +5,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 from src.bronze import weather_ingest as wi
+from src.bronze.schema_check import SchemaCheck
 
 VARS = ["precipitation", "wind_gusts_10m", "temperature_2m", "wind_speed_10m"]
 WCFG = {
@@ -15,6 +16,11 @@ WCFG = {
     "backfill_start_year": 2015, "forecast_days": 7,
 }
 NOW = datetime(2017, 3, 1, 10, 29, 31, tzinfo=timezone.utc)
+
+
+def weather_schema(source="weather_history"):
+    """The weather schema check as built from config: key columns time + VARS."""
+    return SchemaCheck(source, ["time"] + VARS, [])
 
 
 def payload(times):
@@ -106,7 +112,7 @@ def test_request_window_is_watermark_minus_overlap_days():
     client, writer, store = FakeClient(), FakeWriter(), FakeStore("2017-02-27T23:00:00Z")
 
     wi.run_history_incremental(WCFG, client, writer, store, "R1", "2017-03-01",
-                               store.value, NOW)
+                               store.value, NOW, weather_schema())
 
     _, params = client.requests[0]
     assert params["start_date"] == "2017-02-20"
@@ -123,7 +129,7 @@ def test_watermark_not_moved_when_save_fails():
 
     with pytest.raises(RuntimeError):
         wi.run_history_incremental(WCFG, client, writer, store, "R1", "2017-03-01",
-                                   store.value, NOW)
+                                   store.value, NOW, weather_schema())
 
     assert store.writes == []
     assert writer.manifests == []
@@ -134,7 +140,7 @@ def test_backfill_watermark_not_written_when_a_year_fails():
 
     with pytest.raises(RuntimeError):
         wi.run_history_backfill(WCFG, client, FakeWriter(fail_on_write=True), progress,
-                                store, "R1", NOW)
+                                store, "R1", NOW, weather_schema())
 
     assert store.writes == []
 
@@ -146,7 +152,7 @@ def test_backfill_resumes_at_next_unsaved_year():
                           "years_saved": {"2015": saved_2015}, "status": "running"})
     client, writer, store = FakeClient(), FakeWriter(), FakeStore()
 
-    wi.run_history_backfill(WCFG, client, writer, progress, store, "R2", NOW)
+    wi.run_history_backfill(WCFG, client, writer, progress, store, "R2", NOW, weather_schema())
 
     asked = [(p["start_date"], p["end_date"]) for _, p in client.requests]
     assert asked == [("2016-01-01", "2016-12-31"), ("2017-01-01", "2017-03-01")]
@@ -168,7 +174,7 @@ def test_backfill_redoes_a_past_year_saved_before_it_ended():
                           "status": "running"})
     client = FakeClient()
 
-    wi.run_history_backfill(WCFG, client, FakeWriter(), progress, FakeStore(), "R3", NOW)
+    wi.run_history_backfill(WCFG, client, FakeWriter(), progress, FakeStore(), "R3", NOW, weather_schema())
 
     assert [p["start_date"] for _, p in client.requests] == ["2016-01-01", "2017-01-01"]
 
@@ -176,7 +182,7 @@ def test_backfill_redoes_a_past_year_saved_before_it_ended():
 def test_forecast_keeps_all_hours_and_writes_no_watermark():
     client, writer = FakeClient(), FakeWriter()
 
-    wi.run_forecast(WCFG, client, writer, "R1", "2017-03-01", NOW)
+    wi.run_forecast(WCFG, client, writer, "R1", "2017-03-01", NOW, weather_schema())
 
     _, params = client.requests[0]
     assert params["forecast_days"] == 7

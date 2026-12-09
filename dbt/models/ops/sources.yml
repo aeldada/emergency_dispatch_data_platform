@@ -52,6 +52,12 @@ sources:
             description: HTTP requests sent to the source API, retries included (ingest steps).
           - name: source_run_id
             description: The ingest step's own run id (YYYYMMDDTHHMMZ), as in the S3 paths and manifests.
+          - name: schema_warnings
+            description: >
+              Ingest steps only: columns of the fetched batches that differed from the
+              expected list in config (added, or a non-key column missing from every row),
+              one "window: added: …; missing in every row: …" entry per batch, at most 500
+              characters. NULL when every batch matched.
           - name: error
             description: "Short error ('Type: message', at most 500 characters) of a failed or retried attempt."
 

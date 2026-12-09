@@ -41,6 +41,46 @@ weather:
   backfill_start_year: 2015   # history backfill: one request per year, this year → current year
   forecast_days: 7            # forecast: next 7 days on every run
 
+# Schema check at ingest (src/bronze/schema_check.py): the columns expected per source.
+# Lists taken from the real Bronze data (all files up to 2026-12-08).
+#   key    missing from every row of a fetched page -> the task stops; nothing is
+#          written for that page, the manifest and the watermark stay unchanged
+#   other  missing from every row of a whole batch -> warning only (JSON log line and
+#          ops.run_log.schema_warnings); a column not listed at all -> warning only
+# SODA leaves empty fields out of each row: a column absent from single rows is normal.
+# Key columns appear in every row of every daily page. The undated backfill window (rows
+# without a call date, kept for quarantine) requires only undated_key when given,
+# otherwise every key column except the call date column (date_column).
+expected_columns:
+  fire_ems:
+    key: [rowid, call_number, unit_id, data_loaded_at, received_dttm,
+          call_type, dispatch_dttm, on_scene_dttm]
+    other: [address, als_unit, available_dttm, battalion, box, call_date,
+            call_final_disposition, call_type_group, case_location, city, data_as_of,
+            entry_dttm, final_priority, fire_prevention_district, hospital_dttm,
+            incident_number, neighborhoods_analysis_boundaries, number_of_alarms,
+            original_priority, priority, response_dttm, station_area, supervisor_district,
+            transport_dttm, unit_sequence_in_call_dispatch, unit_type, watch_date,
+            zipcode_of_incident]
+  police:
+    key: [cad_number, data_loaded_at, received_datetime,
+          onview_flag, agency, dispatch_datetime, onscene_datetime]
+    # The one undated police row is a file trailer ("Completion time: ...") with 5 fields.
+    undated_key: [cad_number, data_loaded_at]
+    other: [analysis_neighborhood, call_type_final, call_type_final_desc,
+            call_type_final_notes, call_type_original, call_type_original_desc,
+            call_type_original_notes, close_datetime, data_as_of, data_updated_at,
+            disposition, dup_cad_number, enroute_datetime, entry_datetime,
+            intersection_id, intersection_name, intersection_point, pd_incident_report,
+            police_district, priority_final, priority_original, sensitive_call,
+            source_filename, supervisor_district]
+  # Weather: checked on the API answer's hourly arrays. Key columns are "time" plus
+  # weather.hourly_variables (not repeated here); any other array is a warning.
+  weather_history:
+    other: []
+  weather_forecast:
+    other: []
+
 aws:
   bucket: "sf-dispatch-bronze-323258891958"
   region: "eu-central-1"  # Frankfurt

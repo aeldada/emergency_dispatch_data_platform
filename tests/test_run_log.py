@@ -120,6 +120,19 @@ def test_metric_writes_never_change_status(db, log):
             run_log.metrics_sql(task_row, bad)
 
 
+def test_schema_warnings_are_written_only_on_a_source_row(db, log):
+    """Input: an ingest step writes schema_warnings to its source row; the same column on
+    the task row. Expected: stored on the source row; refused on the task row; the column
+    is also added to an existing table (ALTER … ADD COLUMN IF NOT EXISTS)."""
+    log.record_metrics(KEY, rows_out=3, schema_warnings="2026-11-29: added: new_field")
+    (row,) = rows(db)
+    assert (row["rows_out"], row["schema_warnings"]) == (3, "2026-11-29: added: new_field")
+    with pytest.raises(ValueError):
+        run_log.metrics_sql(dict(KEY, source=run_log.ALL), {"schema_warnings": "x"})
+    assert run_log.ADD_COLUMN_DDLS == (
+        "ALTER TABLE ops.run_log ADD COLUMN IF NOT EXISTS schema_warnings text",)
+
+
 def test_metrics_before_status_and_lost_start(db, log):
     """Input: metrics first (row has no status), then only the end callback (start write lost).
     Expected: one row, metrics kept, status from the end callback, start time from it too."""
