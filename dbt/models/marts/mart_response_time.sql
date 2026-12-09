@@ -5,11 +5,16 @@
 -- Levels: {month, year} x {area, citywide} x {service (fire) | priority (police), all}.
 -- Only combinations with calls get a row (no row = no calls in that combination).
 --
--- Per call and metric, from the Gold facts only:
---   in both       = both timestamps exist (has_*)
---   invalid order = both exist, order not valid
---   zero          = both exist, order valid, duration 0 s
---   used          = both exist, order valid, duration > 0 s
+-- Per call and metric, from the Gold facts only (fire/EMS: first dispatched unit; police: the call):
+--   excluded = both timestamps exist and the order is not valid (on scene before received
+--              for c2a, on scene before dispatch for d2a); the call is left out of every
+--              count of that metric and counted only in *_n_excluded_invalid_order
+--   valid    = every call of the combination except the excluded ones (*_n_total)
+--   in both  = valid, both timestamps exist
+--   zero     = in both, duration 0 s
+--   used     = in both, duration > 0 s
+-- n_total counts every call of the combination, excluded ones included.
+-- coverage_pct = in both / valid; NULL when no valid call.
 -- median_s / p90_s are computed over the used durations only (zeros are counted, not used).
 -- median_s / p90_s are rounded to 1 decimal.
 -- Police priorities 'Other' and 'I' count only in the 'All' rows and get no rows of their own.
@@ -49,15 +54,15 @@ per_call as (
         c.department, c.area, c.service, c.priority,
         p.period_type, p.period_start,
 
-        c.has_call_to_arrival                                              as c2a_in_both,
-        (c.has_call_to_arrival and c.is_call_to_arrival_order_valid = false)    as c2a_invalid_order,
+        coalesce(c.has_call_to_arrival and c.is_call_to_arrival_order_valid = false, false) as c2a_excluded,
+        (c.has_call_to_arrival and c.is_call_to_arrival_order_valid is not false) as c2a_in_both,
         (c.has_call_to_arrival and c.is_call_to_arrival_order_valid is true
          and c.call_to_arrival_s = 0)                                      as c2a_zero,
         case when c.has_call_to_arrival and c.is_call_to_arrival_order_valid is true
               and c.call_to_arrival_s > 0 then c.call_to_arrival_s end     as c2a_used_s,
 
-        c.has_dispatch_to_arrival                                          as d2a_in_both,
-        (c.has_dispatch_to_arrival and c.is_dispatch_to_arrival_order_valid = false) as d2a_invalid_order,
+        coalesce(c.has_dispatch_to_arrival and c.is_dispatch_to_arrival_order_valid = false, false) as d2a_excluded,
+        (c.has_dispatch_to_arrival and c.is_dispatch_to_arrival_order_valid is not false) as d2a_in_both,
         (c.has_dispatch_to_arrival and c.is_dispatch_to_arrival_order_valid is true
          and c.dispatch_to_arrival_s = 0)                                  as d2a_zero,
         case when c.has_dispatch_to_arrival and c.is_dispatch_to_arrival_order_valid is true
@@ -74,14 +79,16 @@ per_call as (
 
 {% set measures %}
         count(*)                                             as n_total,
+        count(*) filter (where c2a_excluded)                 as c2a_n_excluded_invalid_order,
+        count(*) filter (where not c2a_excluded)             as c2a_n_total,
         count(*) filter (where c2a_in_both)                  as c2a_n_both,
-        count(*) filter (where c2a_invalid_order)            as c2a_n_invalid_order,
         count(*) filter (where c2a_zero)                     as c2a_n_zero,
         count(c2a_used_s)                                    as c2a_n_used,
         round(percentile_cont(0.5) within group (order by c2a_used_s)::numeric, 1) as c2a_median_s,
         round(percentile_cont(0.9) within group (order by c2a_used_s)::numeric, 1) as c2a_p90_s,
+        count(*) filter (where d2a_excluded)                 as d2a_n_excluded_invalid_order,
+        count(*) filter (where not d2a_excluded)             as d2a_n_total,
         count(*) filter (where d2a_in_both)                  as d2a_n_both,
-        count(*) filter (where d2a_invalid_order)            as d2a_n_invalid_order,
         count(*) filter (where d2a_zero)                     as d2a_n_zero,
         count(d2a_used_s)                                    as d2a_n_used,
         round(percentile_cont(0.5) within group (order by d2a_used_s)::numeric, 1) as d2a_median_s,
@@ -145,20 +152,22 @@ select
         false)::boolean                                      as is_period_complete,
     a.n_total::integer                                       as n_total,
 
+    a.c2a_n_excluded_invalid_order::integer                  as c2a_n_excluded_invalid_order,
+    a.c2a_n_total::integer                                   as c2a_n_total,
     a.c2a_n_both::integer                                    as c2a_n_both,
-    a.c2a_n_invalid_order::integer                           as c2a_n_invalid_order,
     a.c2a_n_zero::integer                                    as c2a_n_zero,
     a.c2a_n_used::integer                                    as c2a_n_used,
-    round(100.0 * a.c2a_n_both / a.n_total, 2)::numeric      as c2a_coverage_pct,
+    round(100.0 * a.c2a_n_both / nullif(a.c2a_n_total, 0), 2)::numeric as c2a_coverage_pct,
     a.c2a_median_s::numeric                                  as c2a_median_s,
     a.c2a_p90_s::numeric                                     as c2a_p90_s,
     (a.c2a_n_used < {{ min_sample }})::boolean               as c2a_is_small_sample,
 
+    a.d2a_n_excluded_invalid_order::integer                  as d2a_n_excluded_invalid_order,
+    a.d2a_n_total::integer                                   as d2a_n_total,
     a.d2a_n_both::integer                                    as d2a_n_both,
-    a.d2a_n_invalid_order::integer                           as d2a_n_invalid_order,
     a.d2a_n_zero::integer                                    as d2a_n_zero,
     a.d2a_n_used::integer                                    as d2a_n_used,
-    round(100.0 * a.d2a_n_both / a.n_total, 2)::numeric      as d2a_coverage_pct,
+    round(100.0 * a.d2a_n_both / nullif(a.d2a_n_total, 0), 2)::numeric as d2a_coverage_pct,
     a.d2a_median_s::numeric                                  as d2a_median_s,
     a.d2a_p90_s::numeric                                     as d2a_p90_s,
     (a.d2a_n_used < {{ min_sample }})::boolean               as d2a_is_small_sample
