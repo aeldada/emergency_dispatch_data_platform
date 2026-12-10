@@ -389,6 +389,225 @@ models:
         data_type: integer
         description: Window length in weeks, as in mart_outlook_hourly.
 
+  - name: outlook_department_input_days
+    description: >
+      One row per department and local day, from the first day of dim_time to the
+      department's last complete day (the day before its newest day in mart_demand_hourly),
+      with the department's demand calls of the day (all services and areas; days and hours
+      without calls count as 0), its holiday from outlook_holiday_calendar and whether it is
+      an input day of mart_outlook_department_hourly. Exclusion reason, the first that
+      applies: clock-change day (23 or 25 local hours); source outage day (day_calls below
+      50 % (var outlook_outage_share) of the median day_calls of the same weekday in the 8
+      weeks before (var outlook_outage_reference_weeks)); incomplete day (at least one local
+      hour without any demand call). Key: department + date_local. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests: [not_null]
+      - name: date_local
+        data_type: date
+        description: Local day; part of the key.
+        data_tests: [not_null]
+      - name: weekday_number
+        data_type: integer
+        description: ISO weekday of date_local, 1 = Monday … 7 = Sunday.
+      - name: n_hours
+        data_type: integer
+        description: Number of hours of the local day (24, or 23 / 25 on a clock-change day).
+      - name: day_calls
+        data_type: integer
+        description: The department's demand calls on the day.
+        data_tests: [not_null]
+      - name: empty_hours
+        data_type: integer
+        description: Hours of the day without any demand call of the department.
+      - name: outage_reference_calls
+        data_type: numeric(10, 1)
+        description: Median day_calls of the same weekday in the reference weeks before the day; null when there is no earlier day.
+      - name: holiday_name
+        data_type: text
+        description: Holiday from outlook_holiday_calendar; null on other days.
+      - name: holiday_group
+        data_type: text
+        description: major closure, eve or other federal holiday; null on other days.
+      - name: day_type
+        data_type: text
+        description: holiday_group, or normal day.
+        data_tests: [not_null]
+      - name: exclusion_reason
+        data_type: text
+        description: clock-change day, source outage day or incomplete day; null on input days.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['clock-change day', 'source outage day', 'incomplete day']
+      - name: is_input_day
+        data_type: boolean
+        description: true when the day has no exclusion reason.
+        data_tests: [not_null]
+
+  - name: outlook_department_left_out_days
+    description: >
+      The days of outlook_department_input_days that are not input days of
+      mart_outlook_department_hourly, with the reason, one row per department and day.
+      Key: department + date_local. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests: [not_null]
+      - name: date_local
+        data_type: date
+        description: The left-out local day; part of the key.
+        data_tests: [not_null]
+      - name: weekday_number
+        data_type: integer
+        description: ISO weekday of date_local, 1 = Monday … 7 = Sunday.
+      - name: n_hours
+        data_type: integer
+        description: Number of hours of the local day.
+      - name: day_calls
+        data_type: integer
+        description: The department's demand calls on the day.
+      - name: empty_hours
+        data_type: integer
+        description: Hours of the day without any demand call of the department.
+      - name: outage_reference_calls
+        data_type: numeric(10, 1)
+        description: Median day_calls of the same weekday in the reference weeks before the day.
+      - name: pct_of_outage_reference
+        data_type: numeric(6, 1)
+        description: day_calls as a percentage of outage_reference_calls.
+      - name: holiday_name
+        data_type: text
+        description: Holiday from outlook_holiday_calendar; null on other days.
+      - name: exclusion_reason
+        data_type: text
+        description: clock-change day, source outage day or incomplete day.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['clock-change day', 'source outage day', 'incomplete day']
+
+  - name: mart_outlook_department_hourly
+    description: >
+      Expected demand calls (demand_calls as in mart_demand_hourly) per department and hour
+      for the 7 local days (var outlook_horizon_days) after the department's last complete
+      day, one row per real UTC hour (23 or 25 hours on a clock-change day). expected_calls
+      = level × weekday factor × holiday factor × hourly share, from the input days of
+      outlook_department_input_days up to the last complete day. Level, weekday factor and
+      hourly share use only input days in no holiday group (normal days): level = mean day
+      calls over the last 8 weeks (var outlook_level_weeks); weekday factor = weekday mean /
+      mean of all normal days over the last 52 weeks (var outlook_shape_weeks), divided by
+      the mean of the 7 ratios; hourly share = calls in the local hour of day / calls of the
+      weekday over the same 52 weeks; holiday factor = per holiday group of outlook_holiday_calendar, mean of
+      holiday calls / mean of the normal input days of the same weekday 2 weeks (var
+      outlook_holiday_reference_weeks) before and after, over the occurrences whose last
+      reference day is on or before the last complete day and that have at least 2 (var
+      outlook_holiday_min_reference_days) reference days; 1 on other days. No service or area
+      breakdown, no month factor. legacy_52_week_hour_of_week_mean_calls is the previous
+      method (mart_outlook_hourly) summed to the department, for comparison only. Rebuilt on
+      every run. Key: hour_utc + department. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: Outlook hour in UTC; part of the key. Links to dim_time.
+        data_tests: [not_null]
+      - name: hour_local
+        data_type: timestamp without time zone
+        description: San Francisco local hour; not unique on the November clock-change day.
+      - name: date_local
+        data_type: date
+        description: Local date, from last_complete_date + 1 to last_complete_date + 7.
+      - name: hour_of_day
+        data_type: integer
+        description: Local hour of day, 0 … 23; selects the hourly share.
+      - name: hour_of_week
+        data_type: integer
+        description: 0 = Monday 00:00 local … 167 = Sunday 23:00 local; selects the legacy value.
+      - name: weekday_number
+        data_type: integer
+        description: ISO weekday of date_local, 1 = Monday … 7 = Sunday.
+      - name: forecast_day_number
+        data_type: integer
+        description: date_local minus last_complete_date, 1 … 7.
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests: [not_null]
+      - name: holiday_name
+        data_type: text
+        description: Holiday of date_local from outlook_holiday_calendar; null on other days.
+      - name: holiday_group
+        data_type: text
+        description: major closure, eve or other federal holiday; null on other days.
+      - name: expected_calls
+        data_type: numeric
+        description: >
+          Expected demand calls of the department in this hour (decimal, not rounded):
+          level_calls_per_day × weekday_factor × holiday_factor × hourly_share.
+        data_tests: [not_null]
+      - name: expected_day_calls
+        data_type: numeric
+        description: level_calls_per_day × weekday_factor × holiday_factor, the expected calls of the local day.
+        data_tests: [not_null]
+      - name: level_calls_per_day
+        data_type: numeric
+        description: Mean demand calls per normal input day (in no holiday group) over the level weeks.
+      - name: weekday_factor
+        data_type: numeric
+        description: Weekday factor of weekday_number; the 7 factors average to 1.
+      - name: holiday_factor
+        data_type: numeric
+        description: Holiday factor of holiday_group; 1 when holiday_group is null.
+      - name: holiday_occurrences_used
+        data_type: integer
+        description: Number of past occurrences averaged in holiday_factor; null on days without a holiday.
+      - name: hourly_share
+        data_type: numeric
+        description: Share of the weekday's calls in hour_of_day; the 24 shares of a weekday sum to 1.
+      - name: legacy_52_week_hour_of_week_mean_calls
+        data_type: numeric
+        description: >
+          Legacy comparison only: the previous method's value for this hour of week
+          (mart_outlook_hourly, Citywide rows summed over the department's services).
+          Null when mart_outlook_hourly has no row for this hour of week.
+      - name: last_complete_date
+        data_type: date
+        description: The department's last complete day (the day before its newest day in mart_demand_hourly); every input day is on or before it.
+      - name: level_start_date
+        data_type: date
+        description: First day of the level weeks.
+      - name: level_weeks
+        data_type: integer
+        description: Level length in weeks (var outlook_level_weeks).
+      - name: level_input_days
+        data_type: integer
+        description: Normal input days (in no holiday group) averaged in level_calls_per_day.
+      - name: shape_start_date
+        data_type: date
+        description: First day of the weeks of the weekday factors and hourly shares.
+      - name: shape_weeks
+        data_type: integer
+        description: Length of those weeks (var outlook_shape_weeks).
+      - name: shape_input_days
+        data_type: integer
+        description: Normal input days (in no holiday group) in the weekday factors and hourly shares.
+      - name: as_of_date
+        data_type: date
+        description: San Francisco local date of the build.
+
   - name: mart_weather_impact
     description: >
       Weather effects from the seed weather_impact, for the dashboard:

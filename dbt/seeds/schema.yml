@@ -210,3 +210,31 @@ seeds:
           - accepted_values:
               arguments:
                 values: ['P20', 'P21']
+
+  - name: outlook_holiday_calendar
+    description: >
+      US federal holidays on their actual dates (also when they fall on a weekend), plus
+      24 and 31 December, 2015-2027, one row per date. Observed weekday dates of weekend
+      holidays are not in the calendar; they are normal days. Juneteenth is in the calendar
+      from 2021. Groups: major closure (Thanksgiving Day, Christmas Day, New Year's Day),
+      eve (Christmas Eve, New Year's Eve), other federal holiday (all other federal
+      holidays). Used by outlook_department_input_days and mart_outlook_department_hourly.
+    config:
+      column_types:
+        date_local: date
+        holiday_name: text
+        holiday_group: text
+    columns:
+      - name: date_local
+        description: Local date of the holiday.
+        data_tests: [not_null, unique]
+      - name: holiday_name
+        description: Name of the holiday.
+        data_tests: [not_null]
+      - name: holiday_group
+        description: Holiday group the holiday factor is computed for.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['major closure', 'eve', 'other federal holiday']
