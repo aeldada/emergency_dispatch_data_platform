@@ -197,9 +197,26 @@ def test_c11_every_task_has_execution_timeout_and_dag_has_dagrun_timeout():
     assert dag.dagrun_timeout == timedelta(hours=3)
 
 
+def test_every_dbt_call_uses_the_prod_target():
+    """Every dbt call in the DAG (freshness, Bronze tests, build) passes --target prod:
+    the profile's default target is dev, which writes to the dev_ schemas."""
+    import re
+
+    module = load_dag_module()
+    dag = module.dag
+    calls = []
+    for task in dag.tasks:
+        command = getattr(task, "bash_command", "") or ""
+        # each dbt call runs up to the next ';' of the shell command
+        calls += [m.group(0) for m in re.finditer(re.escape(module.DBT) + r"[^;]*", command)]
+    assert len(calls) == 3, calls        # source freshness, test, build
+    for call in calls:
+        assert re.search(r"(^|\s)--target prod(\s|$)", call), call
+
+
 if __name__ == "__main__":
     tests = [obj for name, obj in sorted(globals().items())
-             if name.startswith(("test_t10b_", "test_t11_", "test_c11_")) and callable(obj)]
+             if name.startswith("test_") and callable(obj)]
     failed = 0
     for test in tests:
         try:

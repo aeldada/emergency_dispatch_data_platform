@@ -36,6 +36,9 @@ Pipeline health (Stage 11, owner decisions H1-H7, X1-X4, 2026-12-02):
   * dbt_bronze_checks first runs dbt source freshness (warn only; its exit code is
     ignored), then the Bronze tests.
   The task graph, trigger rules and leaves are unchanged.
+
+Dev environment: every dbt call passes --target prod. Without it dbt would use the
+profile's default target dev, which writes to the dev_ schemas.
 """
 
 import sys
@@ -51,8 +54,9 @@ from airflow.utils.trigger_rule import TriggerRule
 PROJECT_DIR = "/opt/dispatch"
 PY = "/opt/project-venv/bin/python"
 DBT = "/opt/project-venv/bin/dbt"
-# dbt reads these as options of the subcommand: always place them after it
-DBT_DIRS = f"--project-dir {PROJECT_DIR}/dbt --profiles-dir {PROJECT_DIR}/dbt"
+# dbt reads these as options of the subcommand: always place them after it.
+# --target prod on every dbt call: the profile's default target is dev (dev_ schemas).
+DBT_DIRS = f"--project-dir {PROJECT_DIR}/dbt --profiles-dir {PROJECT_DIR}/dbt --target prod"
 DBT_TARGET = f"{PROJECT_DIR}/dbt/target"
 
 # The run-log callbacks run in Airflow's own Python: make the repo's src/ importable.

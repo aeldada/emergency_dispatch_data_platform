@@ -49,6 +49,19 @@ Never add `-v` to `docker compose down`, and never prune volumes: both data volu
 - DAG tests, inside the scheduler container:
   `docker compose exec airflow-scheduler python /opt/dispatch/tests/test_dispatch_pipeline_dag.py`
 
+### dbt targets: dev and prod
+
+Both targets use the same warehouse database.
+
+- `dev` (the default, and what `bin/dbt.sh` uses unless you pass `--target`): models and
+  seeds go to `dev_silver`, `dev_gold`, `dev_marts`, `dev_quarantine` and `dev_ops`.
+  Sources are only read: `bronze` and the Python-owned tables in `ops`.
+- `prod`: `silver`, `gold`, `marts`, `quarantine`, `ops` - the schemas the dashboard reads.
+  The DAG passes `--target prod` to every dbt call; by hand only on purpose.
+
+`bin/dbt.sh` writes dbt's artifacts to `dbt/target-host/`, so a run from the host never
+overwrites the `dbt/target/run_results.json` that the Airflow tasks collect.
+
 ## Dashboard
 
 Metabase (open-source edition, `metabase/metabase:v0.65.8.2`) shows four pages built
@@ -137,7 +150,7 @@ docker compose exec -T postgres sh -c 'psql -q -U dashboard_reader -d "$POSTGRES
 ```
 
 The Weather impact page needs `marts.mart_weather_demand_hourly`, which the next dbt
-build creates (or `bin/dbt.sh build -s mart_weather_demand_hourly`).
+build creates (or `bin/dbt.sh build --target prod -s mart_weather_demand_hourly`).
 
 The role file must run as the role that owns the dbt models (`PG_USER`), because the
 default privileges apply to objects that this role creates.
