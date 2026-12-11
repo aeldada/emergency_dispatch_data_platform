@@ -187,6 +187,101 @@ models:
         description: When the counts were taken.
         data_tests: [not_null]
 
+  - name: pipeline_run_status
+    description: >
+      The status of every pipeline run, one row per run_id in ops.run_log: ok, warning,
+      running or failed, with the reasons in order of severity. Judged at the as-of time
+      (now(), or var pipeline_status_as_of in unit tests) from ops.run_log and
+      ops.dbt_node_result only. A failed core step, a step still running after its timeout
+      (var step_timeout_minutes; a task killed from outside keeps 'running'), a retry that
+      never finished, or failed dbt models or tests give failed. A failed weather step, dbt
+      test warnings, a failure of the run counts call, ingest schema warnings, or a run older
+      than the run timeout without a dbt_build row (run incomplete) give warning. A success
+      after a retry is ok; retries counts the retried attempts. Skipped tasks are not logged
+      and not judged. Rules in macros/pipeline_run_status.sql.
+    columns:
+      - name: run_id
+        description: Airflow run_id.
+        data_tests: [not_null, unique]
+      - name: run_type
+        description: scheduled, manual, or other (run_id prefix).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['scheduled', 'manual', 'other']
+      - name: started_at_utc
+        description: Start of the run's first logged task.
+      - name: ended_at_utc
+        description: End of the run's last logged task; null while the run is running.
+      - name: steps_logged
+        description: Task rows of the run (latest attempt per step).
+      - name: steps_failed
+        description: Steps that failed, timed out or whose retry never finished.
+      - name: steps_running
+        description: Steps still running within their timeout, or waiting for their retry.
+      - name: retries
+        description: up_for_retry attempts of the run's task rows.
+      - name: dbt_failed_nodes
+        description: Failed or errored dbt models and tests in the latest attempt of dbt_build and dbt_bronze_checks.
+      - name: dbt_test_warnings
+        description: dbt test warnings there.
+      - name: run_counts_problems
+        description: Failed, errored or warned nodes of the run counts call (step dbt_build_counts).
+      - name: status
+        description: failed > running > warning > ok.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['ok', 'warning', 'running', 'failed']
+      - name: reasons
+        description: The reasons, separated by '; ', failed first; null when ok.
+      - name: as_of_utc
+        description: The time the run was judged at.
+
+  - name: pipeline_status
+    description: >
+      The overall status of the pipeline, one row. Latest run = the run with the newest
+      start in ops.run_log (scheduled or manual), judged as in pipeline_run_status. status:
+      unknown (empty run log), failed or running (the latest run's), warning (the latest
+      run has a warning, an earlier run that started in the last 24 hours failed, or a data
+      source's newest load in bronze.loaded_files is older than var
+      freshness_warn_after_hours), else ok. Reads only sources, like pipeline_health, and
+      not the pipeline_run_status view: dbt drops a replaced relation with cascade.
+    columns:
+      - name: latest_run_id
+        description: The latest run; null when the run log is empty.
+      - name: run_type
+        description: scheduled, manual or other.
+      - name: started_at_utc
+        description: Start of the latest run.
+      - name: ended_at_utc
+        description: End of the latest run; null while it is running.
+      - name: run_status
+        description: The latest run's own status (pipeline_run_status).
+      - name: status
+        description: unknown, failed, running, warning or ok.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['unknown', 'ok', 'warning', 'running', 'failed']
+      - name: reasons
+        description: The latest run's reasons, earlier failed runs in the last 24 h and stale sources, separated by '; '.
+      - name: retries
+        description: Retried attempts in the latest run.
+      - name: earlier_runs_last_24h
+        description: Other runs that started in the 24 hours before the as-of time.
+      - name: earlier_failed_runs_last_24h
+        description: Of these, the failed runs.
+      - name: earlier_warning_runs_last_24h
+        description: Of these, the runs with a warning.
+      - name: stale_sources
+        description: Data sources whose newest load is older than their freshness threshold.
+      - name: as_of_utc
+        description: The time the status was judged at.
+
 unit_tests:
   - name: pipeline_health_running_loader_rows_take_status_from_task_row
     description: A per-source row without a status (task still running, or an older row) takes status and times from the task's 'all' row.
@@ -311,3 +406,470 @@ unit_tests:
            latest_event_hour_utc: null}
         - {step: ingest_fire_ems, source: fire_ems, latest_attempt: 1, latest_dbt_models_failed: null,
            latest_dbt_tests_failed: null, latest_event_hour_utc: '2026-12-02 09:00:00+00'}
+
+  - name: status_ok_when_every_step_succeeded
+    description: "Every step succeeded and the dbt nodes passed: ok without reasons; run_type from the run_id prefix."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-10T10:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-10 10:00:00+00', ended_at_utc: '2026-12-10 10:01:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-10T10:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-10 10:01:00+00', ended_at_utc: '2026-12-10 10:02:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-10T10:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-10 10:02:00+00', ended_at_utc: '2026-12-10 10:03:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-10T10:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-10 10:03:00+00', ended_at_utc: '2026-12-10 10:04:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-10T10:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-10 10:04:00+00', ended_at_utc: '2026-12-10 10:05:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-10T10:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-10 10:05:00+00', ended_at_utc: '2026-12-10 10:06:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-10T10:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-10 10:06:00+00', ended_at_utc: '2026-12-10 10:07:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-10T10:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-10 10:07:00+00', ended_at_utc: '2026-12-10 10:08:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, attempt: 1, resource_type: test, name: t1, status: pass}
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', run_type: scheduled, status: ok, reasons: null, retries: 0, steps_logged: 8}
+        - {run_id: 'manual__2026-12-10T10:00:00+00:00', run_type: manual, status: ok, reasons: null, retries: 0, steps_logged: 8}
+
+  - name: status_failed_when_a_step_failed
+    description: "A core step that failed after its retry fails the run; the run starts with the first attempt (13:00), not the retry."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: up_for_retry, started_at_utc: '2026-12-11 13:00:00+00', ended_at_utc: '2026-12-11 13:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_police, source: police, attempt: 2, status: failed, started_at_utc: '2026-12-11 13:03:00+00', ended_at_utc: '2026-12-11 13:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 13:01:00+00', ended_at_utc: '2026-12-11 13:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 13:02:00+00', ended_at_utc: '2026-12-11 13:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 13:03:00+00', ended_at_utc: '2026-12-11 13:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 13:04:00+00', ended_at_utc: '2026-12-11 13:05:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', status: failed, reasons: ingest_police failed, retries: 1, steps_failed: 1, started_at_utc: '2026-12-11 13:00:00+00'}
+
+  - name: status_failed_when_step_running_past_its_timeout
+    description: "dbt_build still 'running' 61 minutes after its start, past its 60-minute timeout: the run is failed, not running, unknown or ok."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 13:50:00+00', ended_at_utc: '2026-12-11 13:51:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 13:51:00+00', ended_at_utc: '2026-12-11 13:52:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 13:52:00+00', ended_at_utc: '2026-12-11 13:53:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 13:53:00+00', ended_at_utc: '2026-12-11 13:54:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 13:54:00+00', ended_at_utc: '2026-12-11 13:55:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 13:55:00+00', ended_at_utc: '2026-12-11 13:56:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 13:56:00+00', ended_at_utc: '2026-12-11 13:57:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', step: dbt_build, source: all, attempt: 1, status: running, started_at_utc: '2026-12-11 13:59:00+00', ended_at_utc: null, schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T13:50:00+00:00', status: failed, reasons: dbt_build still running after its 60 min timeout, steps_failed: 1, steps_running: 0}
+
+  - name: status_running_when_step_within_its_timeout
+    description: "dbt_build 'running' for 30 of its 60 minutes: the run is running, not failed."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:22:00+00', ended_at_utc: '2026-12-11 14:23:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:23:00+00', ended_at_utc: '2026-12-11 14:24:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:24:00+00', ended_at_utc: '2026-12-11 14:25:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:25:00+00', ended_at_utc: '2026-12-11 14:26:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:26:00+00', ended_at_utc: '2026-12-11 14:27:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:27:00+00', ended_at_utc: '2026-12-11 14:28:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:28:00+00', ended_at_utc: '2026-12-11 14:29:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', step: dbt_build, source: all, attempt: 1, status: running, started_at_utc: '2026-12-11 14:30:00+00', ended_at_utc: null, schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:22:00+00:00', status: running, reasons: dbt_build running, steps_failed: 0, steps_running: 1, ended_at_utc: null}
+
+  - name: status_failed_when_untimed_step_running_past_default_timeout
+    description: "weather_gate has no own timeout; 'running' for 6 minutes is past the 5-minute default: failed."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:50:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:50:00+00', ended_at_utc: '2026-12-11 14:51:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:50:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:51:00+00', ended_at_utc: '2026-12-11 14:52:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:50:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:52:00+00', ended_at_utc: '2026-12-11 14:53:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:50:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:53:00+00', ended_at_utc: '2026-12-11 14:54:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:50:00+00:00', step: weather_gate, source: all, attempt: 1, status: running, started_at_utc: '2026-12-11 14:54:00+00', ended_at_utc: null, schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:50:00+00:00', status: failed, reasons: weather_gate still running after its 5 min timeout}
+
+  - name: status_success_after_retry_is_ok
+    description: "A step that succeeded on its retry: ok, and the retry is counted."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 13:00:00+00', ended_at_utc: '2026-12-11 13:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 13:01:00+00', ended_at_utc: '2026-12-11 13:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 13:02:00+00', ended_at_utc: '2026-12-11 13:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 13:03:00+00', ended_at_utc: '2026-12-11 13:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 13:04:00+00', ended_at_utc: '2026-12-11 13:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 13:05:00+00', ended_at_utc: '2026-12-11 13:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 13:06:00+00', ended_at_utc: '2026-12-11 13:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: up_for_retry, started_at_utc: '2026-12-11 13:07:00+00', ended_at_utc: '2026-12-11 13:20:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', step: dbt_build, source: all, attempt: 2, status: success, started_at_utc: '2026-12-11 13:22:00+00', ended_at_utc: '2026-12-11 13:50:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T13:00:00+00:00', status: ok, reasons: null, retries: 1}
+
+  - name: status_failed_when_retry_never_finished
+    description: "ingest_police up_for_retry at 14:30 and no later attempt by 15:00, past retry delay + timeout (22 min): failed."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:28:00+00:00', step: ingest_police, source: police, attempt: 1, status: up_for_retry, started_at_utc: '2026-12-11 14:28:00+00', ended_at_utc: '2026-12-11 14:30:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:28:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:29:00+00', ended_at_utc: '2026-12-11 14:30:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:28:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:30:00+00', ended_at_utc: '2026-12-11 14:31:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:28:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:31:00+00', ended_at_utc: '2026-12-11 14:32:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:28:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:32:00+00', ended_at_utc: '2026-12-11 14:33:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:28:00+00:00', status: failed, reasons: ingest_police retry did not finish within 22 min}
+
+  - name: status_warning_on_dbt_test_warning
+    description: "All steps succeeded but a dbt test warned: warning."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, attempt: 1, resource_type: test, name: t1, status: warn}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, attempt: 1, resource_type: test, name: t2, status: pass}
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', status: warning, reasons: 'dbt_build: 1 test warnings', dbt_test_warnings: 1}
+
+  - name: status_warning_when_run_counts_call_fails
+    description: "The run counts call failed while dbt_build succeeded: warning, not failed."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, attempt: 1, resource_type: model, name: m1, status: success}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build_counts, attempt: 1, resource_type: model, name: pipeline_run_row_count, status: error}
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', status: warning, reasons: 'run counts call: 1 models or tests failed', run_counts_problems: 1, dbt_failed_nodes: 0}
+
+  - name: status_failed_on_dbt_test_failure
+    description: "A dbt test failed in dbt_build: failed."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, attempt: 1, resource_type: test, name: t1, status: fail}
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', status: failed, reasons: 'dbt_build: 1 models or tests failed', dbt_failed_nodes: 1}
+
+  - name: status_failed_beats_running_and_warning
+    description: "A failed step, a running step and a test warning: failed, with the reasons ordered failed, running, warning."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: ingest_police, source: police, attempt: 1, status: failed, started_at_utc: '2026-12-11 14:30:00+00', ended_at_utc: '2026-12-11 14:31:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:31:00+00', ended_at_utc: '2026-12-11 14:32:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:32:00+00', ended_at_utc: '2026-12-11 14:33:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:33:00+00', ended_at_utc: '2026-12-11 14:34:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:34:00+00', ended_at_utc: '2026-12-11 14:35:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:35:00+00', ended_at_utc: '2026-12-11 14:36:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:36:00+00', ended_at_utc: '2026-12-11 14:37:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: dbt_build, source: all, attempt: 1, status: running, started_at_utc: '2026-12-11 14:40:00+00', ended_at_utc: null, schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', step: dbt_bronze_checks, attempt: 1, resource_type: test, name: t1, status: warn}
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:30:00+00:00', status: failed, reasons: 'ingest_police failed; dbt_build running; dbt_bronze_checks: 1 test warnings'}
+
+  - name: status_unjudged_missing_steps
+    description: "A run of one hour with only its ingests logged (later steps not yet or never started) is not judged on the missing steps: ok."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', status: ok, reasons: null, steps_logged: 4}
+
+  - name: status_warning_when_run_incomplete
+    description: "A run older than the 3-hour run timeout, ingests and load succeeded, no dbt_build row and no failure: warning run incomplete."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T11:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 11:00:00+00', ended_at_utc: '2026-12-11 11:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T11:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 11:01:00+00', ended_at_utc: '2026-12-11 11:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T11:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 11:02:00+00', ended_at_utc: '2026-12-11 11:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T11:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 11:03:00+00', ended_at_utc: '2026-12-11 11:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T11:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 11:04:00+00', ended_at_utc: '2026-12-11 11:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T11:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 11:05:00+00', ended_at_utc: '2026-12-11 11:06:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T11:00:00+00:00', status: warning, reasons: 'run incomplete: no dbt_build row after the 3 h run timeout'}
+
+  - name: status_warning_on_weather_only_failure
+    description: "A weather ingest and check_weather_ingest failed while the core steps succeeded: warning, not failed."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: failed, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: check_weather_ingest, source: all, attempt: 1, status: failed, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', status: warning, reasons: check_weather_ingest failed; ingest_weather_history failed, steps_failed: 2}
+
+  - name: status_warning_on_schema_warnings
+    description: "An ingest succeeded with schema warnings: warning."
+    model: pipeline_run_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: 'new column x'}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+    expect:
+      rows:
+        - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', status: warning, reasons: 'ingest_police: schema warnings'}
+
+  - name: status_judges_latest_run_only
+    description: "An old failed run does not change the status of an ok latest run."
+    model: pipeline_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-06T14:30:00+00:00', step: ingest_police, source: police, attempt: 1, status: failed, started_at_utc: '2026-12-06 14:30:00+00', ended_at_utc: '2026-12-06 14:31:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-06T14:30:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-06 14:31:00+00', ended_at_utc: '2026-12-06 14:32:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-06T14:30:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-06 14:32:00+00', ended_at_utc: '2026-12-06 14:33:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-06T14:30:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-06 14:33:00+00', ended_at_utc: '2026-12-06 14:34:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-06T14:30:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-06 14:34:00+00', ended_at_utc: '2026-12-06 14:35:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+      - input: source('bronze', 'loaded_files')
+        rows:
+          - {source_file: f_fire_ems, source: fire_ems, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_police, source: police, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_weather_history, source: weather_history, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_weather_forecast, source: weather_forecast, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+    expect:
+      rows:
+        - {latest_run_id: 'scheduled__2026-12-11T14:00:00+00:00', run_type: scheduled, run_status: ok, status: ok, reasons: null, earlier_runs_last_24h: 0, earlier_failed_runs_last_24h: 0, stale_sources: null}
+
+  - name: status_last_24h_counts_earlier_failure
+    description: "A run that failed 9 hours before an ok latest run: warning."
+    model: pipeline_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'manual__2026-12-11T05:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: failed, started_at_utc: '2026-12-11 05:00:00+00', ended_at_utc: '2026-12-11 05:01:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-11T05:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 05:01:00+00', ended_at_utc: '2026-12-11 05:02:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-11T05:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 05:02:00+00', ended_at_utc: '2026-12-11 05:03:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-11T05:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 05:03:00+00', ended_at_utc: '2026-12-11 05:04:00+00', schema_warnings: null}
+          - {run_id: 'manual__2026-12-11T05:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 05:04:00+00', ended_at_utc: '2026-12-11 05:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+      - input: source('bronze', 'loaded_files')
+        rows:
+          - {source_file: f_fire_ems, source: fire_ems, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_police, source: police, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_weather_history, source: weather_history, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_weather_forecast, source: weather_forecast, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+    expect:
+      rows:
+        - {latest_run_id: 'scheduled__2026-12-11T14:00:00+00:00', run_status: ok, status: warning, reasons: 1 earlier run(s) failed in the last 24 h, earlier_runs_last_24h: 1, earlier_failed_runs_last_24h: 1}
+
+  - name: status_no_runs
+    description: "An empty run log: one row with status unknown."
+    model: pipeline_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows: []
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+      - input: source('bronze', 'loaded_files')
+        rows:
+          - {source_file: f_fire_ems, source: fire_ems, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_police, source: police, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_weather_history, source: weather_history, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_weather_forecast, source: weather_forecast, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+    expect:
+      rows:
+        - {latest_run_id: null, run_status: null, status: unknown, reasons: null, earlier_runs_last_24h: 0}
+
+  - name: status_warning_on_stale_source
+    description: "weather_history last loaded 27 hours ago, past its 26-hour threshold, with an ok latest run: warning."
+    model: pipeline_status
+    overrides:
+      vars:
+        pipeline_status_as_of: '2026-12-11 15:00:00+00'
+    given:
+      - input: source('ops', 'run_log')
+        rows:
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_police, source: police, attempt: 1, status: success, started_at_utc: '2026-12-11 14:00:00+00', ended_at_utc: '2026-12-11 14:01:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_fire_ems, source: fire_ems, attempt: 1, status: success, started_at_utc: '2026-12-11 14:01:00+00', ended_at_utc: '2026-12-11 14:02:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_history, source: weather_history, attempt: 1, status: success, started_at_utc: '2026-12-11 14:02:00+00', ended_at_utc: '2026-12-11 14:03:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: ingest_weather_forecast, source: weather_forecast, attempt: 1, status: success, started_at_utc: '2026-12-11 14:03:00+00', ended_at_utc: '2026-12-11 14:04:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: weather_gate, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:04:00+00', ended_at_utc: '2026-12-11 14:05:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: load_to_postgres, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:05:00+00', ended_at_utc: '2026-12-11 14:06:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_bronze_checks, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:06:00+00', ended_at_utc: '2026-12-11 14:07:00+00', schema_warnings: null}
+          - {run_id: 'scheduled__2026-12-11T14:00:00+00:00', step: dbt_build, source: all, attempt: 1, status: success, started_at_utc: '2026-12-11 14:07:00+00', ended_at_utc: '2026-12-11 14:08:00+00', schema_warnings: null}
+      - input: source('ops', 'dbt_node_result')
+        rows: []
+      - input: source('bronze', 'loaded_files')
+        rows:
+          - {source_file: f_fire_ems, source: fire_ems, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_police, source: police, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+          - {source_file: f_weather_history, source: weather_history, s3_etag: e, row_count: 1, loaded_at: '2026-12-10 12:00:00+00'}
+          - {source_file: f_weather_forecast, source: weather_forecast, s3_etag: e, row_count: 1, loaded_at: '2026-12-11 14:05:00+00'}
+    expect:
+      rows:
+        - {latest_run_id: 'scheduled__2026-12-11T14:00:00+00:00', run_status: ok, status: warning, reasons: 'stale sources: weather_history', stale_sources: weather_history}

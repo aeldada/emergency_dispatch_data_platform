@@ -5,7 +5,8 @@ sources:
     schema: bronze
     description: Raw S3 Bronze records loaded unchanged by src/localwarehouse (one row per source record).
     # Source freshness (Stage 11, H5, owner 2026-12-02): warn only; fire/EMS and police
-    # 2 days, weather 1 day. Same hours in var freshness_warn_after_hours (dbt_project.yml),
+    # 2 days, weather 26 hours (daily load at about 14:30 UTC, so a small delay does not warn).
+    # Same hours in var freshness_warn_after_hours (dbt_project.yml),
     # used by ops.pipeline_health. Runs in the Airflow task dbt_bronze_checks.
     tables:
       - name: fire_ems_raw
@@ -44,7 +45,7 @@ sources:
         config:
           loaded_at_field: loaded_at          # load time into Postgres (Stage 11, H5)
           freshness:                          # warn only, no error_after (owner H5)
-            warn_after: {count: 1, period: day}
+            warn_after: {count: 26, period: hour}
         description: >
           Open-Meteo history (archive API, Best Match model), one row per hour per download.
           Every download is kept: the yearly backfill files and the daily re-reads of the
@@ -65,7 +66,7 @@ sources:
         config:
           loaded_at_field: loaded_at          # load time into Postgres (Stage 11, H5)
           freshness:                          # warn only, no error_after (owner H5)
-            warn_after: {count: 1, period: day}
+            warn_after: {count: 26, period: hour}
         description: >
           Open-Meteo forecast (forecast API, Best Match model), one row per forecast hour per
           download; each download covers the next 7 days. Every download is kept.

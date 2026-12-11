@@ -52,4 +52,11 @@ vars:
   weather_overlap_days: 7                # = weather.overlap_days in config/config.yaml (history re-read window, days)
   weather_class_hours_warning_pct: 2      # G3 (provisional): warn when recomputed class hours differ from P20/P21 by more than this %
   # Source freshness warn thresholds in hours (Stage 11, H5) = warn_after in models/bronze/sources.yml
-  freshness_warn_after_hours: {fire_ems: 48, police: 48, weather_history: 24, weather_forecast: 24}
+  freshness_warn_after_hours: {fire_ems: 48, police: 48, weather_history: 26, weather_forecast: 26}
+  # Step timeouts of the Airflow DAG (STEP_TIMEOUTS, DEFAULT_TASK_TIMEOUT, DAGRUN_TIMEOUT, retry_delay);
+  # tests/test_pipeline_status_timeouts.py fails when they differ from the DAG
+  step_timeout_minutes: {ingest_police: 20, ingest_fire_ems: 20, ingest_weather_history: 5, ingest_weather_forecast: 5, load_to_postgres: 15, dbt_bronze_checks: 10, dbt_build: 60}
+  default_step_timeout_minutes: 5        # steps not listed above (weather_gate, check_weather_ingest)
+  dagrun_timeout_hours: 3                # a run older than this without a dbt_build row is incomplete
+  retry_delay_minutes: 2                 # wait before a retry starts
+  pipeline_status_as_of: ''              # empty = now(); a fixed UTC time only in unit tests

@@ -165,11 +165,15 @@ def test_isolation_checks_fail_when_schema_macro_ignores_target(manifests, tmp_p
 
 
 def test_pipeline_health_reads_no_dbt_table(manifests):
-    """pipeline_health is a view; dbt drops a replaced table with cascade, so the view must
-    read only sources (tables Python owns), never a model dbt rebuilds."""
+    """pipeline_health, pipeline_run_status and pipeline_status are views; dbt drops a
+    replaced relation with cascade, so they must read only sources (tables Python owns),
+    never a model dbt rebuilds."""
     for target, manifest in manifests.items():
-        depends = manifest["nodes"][f"model.{PROJECT}.pipeline_health"]["depends_on"]["nodes"]
-        assert depends and all(n.startswith("source.") for n in depends), (target, depends)
+        for view in ("pipeline_health", "pipeline_run_status", "pipeline_status"):
+            node = manifest["nodes"][f"model.{PROJECT}.{view}"]
+            depends = node["depends_on"]["nodes"]
+            assert node["config"]["materialized"] == "view", (target, view)
+            assert depends and all(n.startswith("source.") for n in depends), (target, view, depends)
 
 
 def test_accuracy_kpi_is_a_table_built_from_the_daily_accuracy(manifests):
