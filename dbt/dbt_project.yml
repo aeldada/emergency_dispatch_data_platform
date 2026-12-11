@@ -24,7 +24,7 @@ models:
       +materialized: table      # full rebuild on every run
     ops:
       +schema: ops
-      +materialized: view       # pipeline health (Stage 11, H7): always current, never a table
+      +materialized: view       # pipeline health: always current, never a table (outlook_forecast_history sets incremental itself)
 
 seeds:
   emergency_dispatch:

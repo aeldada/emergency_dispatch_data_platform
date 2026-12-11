@@ -33,6 +33,81 @@ models:
       - name: latest_event_hour_utc
         description: Newest event hour from the latest measurement in ops.source_event_hour; NULL for weather_forecast and rows of source 'all'.
 
+  - name: outlook_forecast_history
+    description: >
+      The latest department outlook per issue date (mart_outlook_department_hourly), kept
+      for the accuracy check. One snapshot per department and issue date, one row per forecast hour.
+      Key: department + issue_date + hour_utc. Issue date = the department's last complete
+      day; the snapshot covers the 7 local days after it (lead_day 1-7). Incremental,
+      delete+insert on (department, issue_date): one snapshot per department and issue date;
+      a new issue date adds a snapshot and never touches earlier ones; a later run with the
+      same issue date replaces only that snapshot, so the stored forecast is the latest one
+      for that issue date and may include late-arriving or corrected Bronze data.
+      full_refresh false (dbt build --full-refresh keeps the history); on_schema_change fail.
+      Written by dbt. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Police or Fire/EMS; part of the key.
+        data_tests: [not_null]
+      - name: issue_date
+        data_type: date
+        description: The department's last complete day when the outlook was made; part of the key and of the delete+insert key.
+        data_tests: [not_null]
+      - name: forecast_date
+        data_type: date
+        description: San Francisco local day the forecast is for (the mart's date_local).
+        data_tests: [not_null]
+      - name: lead_day
+        data_type: integer
+        description: forecast_date - issue_date, 1-7.
+        data_tests: [not_null]
+      - name: hour_utc
+        data_type: timestamp with time zone
+        description: Forecast hour in UTC; part of the key.
+        data_tests: [not_null]
+      - name: hour_local
+        data_type: timestamp without time zone
+        description: San Francisco local hour; not unique on the November clock-change day.
+      - name: expected_calls
+        data_type: numeric
+        description: The department outlook's expected demand calls in the hour (new method), as in the mart when it was stored.
+        data_tests: [not_null]
+      - name: expected_day_calls
+        data_type: numeric
+        description: Expected demand calls of the whole forecast day, as in the mart.
+      - name: legacy_52_week_hour_of_week_mean_calls
+        data_type: numeric
+        description: >
+          The previous method's value for the hour, as in the mart; can be null when the
+          52-week history has no row for that hour of the week (the not_null test then
+          warns, it does not fail the build).
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+      - name: last_complete_date
+        data_type: date
+        description: The mart's last_complete_date (equal to issue_date, stored as delivered).
+      - name: forecast_day_number
+        data_type: integer
+        description: The mart's forecast_day_number (equal to lead_day, stored as delivered).
+      - name: run_date
+        data_type: date
+        description: San Francisco local date of the build that stored the snapshot (the mart's as_of_date).
+        data_tests: [not_null]
+      - name: run_id
+        data_type: text
+        description: Airflow run_id of the run that stored the snapshot (env var PIPELINE_RUN_ID); 'manual' when dbt was run by hand.
+        data_tests: [not_null]
+      - name: snapshot_at_utc
+        data_type: timestamp with time zone
+        description: When the snapshot was stored.
+        data_tests: [not_null]
+
 unit_tests:
   - name: pipeline_health_running_loader_rows_take_status_from_task_row
     description: A per-source row without a status (task still running, or an older row) takes status and times from the task's 'all' row.
