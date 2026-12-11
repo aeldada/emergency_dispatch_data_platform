@@ -448,6 +448,24 @@ def test_rerun_of_same_attempt_replaces_rows_and_retry_adds_rows(tmp_path, monke
     assert per_attempt == {1: len(BUILD), 2: len(BUILD)}
 
 
+def test_run_counts_results_are_stored_under_their_own_step(tmp_path, monkeypatch, capsys, db, log):
+    """Input: results of the run counts call inside dbt_build (kind counts): the counts
+    model failed, one test passed. Expected: rows keyed to step dbt_build_counts (not
+    dbt_build, so the main build's result is unchanged), same run and attempt; the JSON
+    line is dbt_counts_results."""
+    in_airflow(monkeypatch, "dbt_build")
+    target = write_target(tmp_path, [
+        node("model.p.pipeline_run_row_count", "error", message="relation does not exist"),
+        node("test.p.pipeline_run_row_count_key_is_unique", "pass", 1, 0)])
+    dbt_results.collect_run_results("counts", target, started("2026-12-02T14:59:00Z"), run_log=log)
+    got = node_rows(db)
+    assert {(r["run_id"], r["step"], r["attempt"]) for r in got} == {("r1", "dbt_build_counts", 1)}
+    assert {r["name"]: r["status"] for r in got} == {
+        "pipeline_run_row_count": "error", "pipeline_run_row_count_key_is_unique": "pass"}
+    (line,) = json_lines(capsys)
+    assert line["event"] == "dbt_counts_results"
+
+
 def test_stale_results_write_no_node_rows(tmp_path, monkeypatch, capsys, db, log):
     """Input: results generated before --started-at (dbt stopped before writing).
     Expected: nothing collected, no rows, one warning line."""

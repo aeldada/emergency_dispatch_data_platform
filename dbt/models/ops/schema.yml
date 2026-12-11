@@ -97,7 +97,7 @@ models:
         description: The mart's forecast_day_number (equal to lead_day, stored as delivered).
       - name: run_date
         data_type: date
-        description: San Francisco local date of the build that stored the snapshot (the mart's as_of_date).
+        description: The date of the outlook build the snapshot was taken from (equals the run date in scheduled runs). San Francisco local date, the mart's as_of_date; a selective build of this model alone keeps the mart's date.
         data_tests: [not_null]
       - name: run_id
         data_type: text
@@ -106,6 +106,85 @@ models:
       - name: snapshot_at_utc
         data_type: timestamp with time zone
         description: When the snapshot was stored.
+        data_tests: [not_null]
+
+  - name: pipeline_run_row_count
+    description: >
+      Row counts per pipeline run: one row per run x layer x source x table x quarantine
+      rule. Layers: raw_s3 and bronze_load (rows written in this run, from ops.run_log),
+      bronze_total (bronze.loaded_files), silver and quarantine (count(*), quarantine per
+      rule), marts (count(*) per department of mart_demand_hourly, mart_response_time,
+      mart_outlook_hourly, mart_outlook_department_hourly). built_in_run says whether a
+      dbt table was rebuilt successfully in this run (ops.dbt_node_result of the main
+      build); it is only meaningful in prod: a dev build with a prod run_id reads the prod
+      run's node results while counting the dev_ tables. Runs in its own dbt call after the
+      main build (DAG task dbt_build); a failure there does not fail the task. Incremental, delete+insert on run_id: a rerun of the same
+      run replaces its rows, other runs are never touched. full_refresh false;
+      on_schema_change fail. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: run_id
+        data_type: text
+        description: Airflow run_id (env var PIPELINE_RUN_ID); 'manual' when dbt was run by hand. Delete+insert key.
+        data_tests: [not_null]
+      - name: attempt
+        data_type: integer
+        description: Airflow try number of the dbt_build task (env var PIPELINE_ATTEMPT); 0 whenever PIPELINE_ATTEMPT is not set (by hand, also when PIPELINE_RUN_ID is set by hand).
+        data_tests: [not_null]
+      - name: run_date
+        data_type: date
+        description: San Francisco local date when the counts were taken, not the run's date. In prod the counts are taken inside the run, so it is the run's local date; a later rebuild of an older run_id stores the rebuild's date.
+        data_tests: [not_null]
+      - name: layer
+        data_type: text
+        description: raw_s3, bronze_load, bronze_total, silver, marts or quarantine.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['raw_s3', 'bronze_load', 'bronze_total', 'silver', 'marts', 'quarantine']
+      - name: source
+        data_type: text
+        description: fire_ems, police, weather_history or weather_forecast (marts and quarantine - fire_ems or police).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['fire_ems', 'police', 'weather_history', 'weather_forecast']
+      - name: table_name
+        data_type: text
+        description: Counted table as schema.table (raw_s3 - s3:raw/<source>).
+        data_tests: [not_null]
+      - name: rule_code
+        data_type: text
+        description: Quarantine only - the stored violation_code (S1, S11-P1 ... S11-P4); null for other layers.
+      - name: rule_description
+        data_type: text
+        description: Quarantine only - the rule in words.
+      - name: row_count
+        data_type: bigint
+        description: The count. Null only for raw_s3 and bronze_load of a run without run-log rows (run by hand).
+      - name: count_kind
+        data_type: text
+        description: loaded_in_run (raw_s3, bronze_load) or table_total (all other layers).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['loaded_in_run', 'table_total']
+      - name: built_in_run
+        data_type: boolean
+        description: >
+          dbt tables only - true when the table was rebuilt successfully in this run's main
+          build, false when it failed or was skipped. Null for raw_s3, bronze_load and
+          bronze_total, and for runs by hand (no node results). Only meaningful in prod: in a
+          dev build with a prod run_id it comes from the prod run's node results (the prod
+          tables), while row_count counts the dev_ tables.
+      - name: measured_at_utc
+        data_type: timestamp with time zone
+        description: When the counts were taken.
         data_tests: [not_null]
 
 unit_tests:
