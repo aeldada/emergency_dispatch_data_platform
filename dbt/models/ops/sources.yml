@@ -64,14 +64,15 @@ sources:
       - name: dbt_node_result
         description: >
           One row per dbt node (model, seed, test) per dbt call, from dbt's run_results.json,
-          written right after dbt_bronze_checks (tests) and dbt_build (everything). Keyed to the
+          written right after dbt_bronze_checks (tests), dbt_build (everything) and the run
+          counts call at the end of dbt_build (step dbt_build_counts). Keyed to the
           run log by run_id, step and attempt. Nothing is written when dbt stopped before
           writing its results.
         columns:
           - name: run_id
             data_tests: [not_null]
           - name: step
-            description: Airflow task_id (dbt_bronze_checks or dbt_build).
+            description: Airflow task_id (dbt_bronze_checks or dbt_build), or dbt_build_counts for the run counts call inside dbt_build.
             data_tests: [not_null]
           - name: attempt
             data_tests: [not_null]

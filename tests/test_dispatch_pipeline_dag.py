@@ -197,9 +197,66 @@ def test_c11_every_task_has_execution_timeout_and_dag_has_dagrun_timeout():
     assert dag.dagrun_timeout == timedelta(hours=3)
 
 
+def test_every_dbt_call_uses_the_prod_target():
+    """Every dbt call in the DAG (freshness, Bronze tests, build) passes --target prod:
+    the profile's default target is dev, which writes to the dev_ schemas."""
+    import re
+
+    module = load_dag_module()
+    dag = module.dag
+    calls = []
+    for task in dag.tasks:
+        command = getattr(task, "bash_command", "") or ""
+        # each dbt call runs up to the next ';' of the shell command
+        calls += [m.group(0) for m in re.finditer(re.escape(module.DBT) + r"[^;]*", command)]
+    assert len(calls) == 4, calls        # source freshness, test, build, run counts
+    for call in calls:
+        assert re.search(r"(^|\s)--target prod(\s|$)", call), call
+
+
+def test_run_counts_call_follows_build_collector_and_never_changes_exit_code():
+    """dbt_build: the main build excludes the run counts model; after the build's collector a
+    second dbt call builds only the counts model, then its own collector (kind counts).
+    The counts call runs also after a failed build, and the task always returns the main
+    build's exit code, so a counts failure does not fail the task."""
+    import subprocess
+
+    module = load_dag_module()
+    build = module.dag.get_task("dbt_build").bash_command
+    model = module.RUN_COUNTS_MODEL
+    assert model == "pipeline_run_row_count"
+    main_call, counts_call = build.split(module.DBT + " build")[1:]
+    assert f"--exclude {module.BRONZE_CHECKS_ARG} {model}" in main_call
+    assert f"--select {model}" in counts_call and "--exclude" not in counts_call
+    # order: main build, its collector, counts call, counts collector, exit
+    assert (build.index("--kind build") < build.index(f"--select {model}")
+            < build.index("--kind counts") < build.index("exit $rc"))
+
+    stubs = (
+        'dbt_stub() { case "$*" in *"--select ' + model + '"*) echo counts_call; return "$COUNTS_RC";; '
+        '*) echo main_build; return "$BUILD_RC";; esac; }; '
+        'py_stub() { echo "collector $*"; return 1; }; '
+    )
+
+    def run(build_rc, counts_rc):
+        command = (build.replace(module.DBT + " build", "dbt_stub build")
+                        .replace(module.PY, "py_stub"))
+        env = {"BUILD_RC": str(build_rc), "COUNTS_RC": str(counts_rc), "PATH": "/usr/bin:/bin"}
+        return subprocess.run(["bash", "-c", stubs + command], env=env,
+                              capture_output=True, text=True)
+
+    for build_rc, counts_rc, expected in [(0, 0, 0), (0, 1, 0), (2, 0, 2), (2, 1, 2)]:
+        result = run(build_rc, counts_rc)
+        assert result.returncode == expected, (build_rc, counts_rc, result.returncode)
+        lines = result.stdout.split("\n")
+        assert lines.index("main_build") < lines.index(next(l for l in lines if "--kind build" in l))
+        assert "counts_call" in lines                                  # runs also after a failed build
+        assert any("--kind counts" in l for l in lines)
+
+
 if __name__ == "__main__":
     tests = [obj for name, obj in sorted(globals().items())
-             if name.startswith(("test_t10b_", "test_t11_", "test_c11_")) and callable(obj)]
+             if name.startswith("test_") and callable(obj)]
     failed = 0
     for test in tests:
         try:

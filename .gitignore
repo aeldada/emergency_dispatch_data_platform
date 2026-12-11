@@ -12,6 +12,7 @@ docs/
 snowflake/
 logs/
 dbt/target/
+dbt/target-host/
 dbt/logs/
 dbt/dbt_packages/
 dbt/.user.yml

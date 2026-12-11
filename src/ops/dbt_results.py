@@ -8,6 +8,10 @@ collector always exits 0, so it can never change the task result.
                     counts, and one ops.dbt_node_result row per test.
   --kind build      dbt build (dbt_build): the same, one row per model, seed and test;
                     then the newest event hour per source (src/ops/event_hours.py).
+  --kind counts     the run counts call inside dbt_build (dbt build --select
+                    pipeline_run_row_count, after the main build's collector): node rows
+                    under step '<task>_counts' (dbt_build_counts), so a counts failure is
+                    never counted as a failure of the main build. No event hours.
   --kind freshness  dbt source freshness: one JSON line per source table (status, age)
                     and one summary line. JSON log only.
 The dbt steps write no row counts to ops.run_log: a sum over all models means nothing.
@@ -33,6 +37,9 @@ from src.ops.jsonlog import log_event
 from src.ops.run_log import ALL, RunLog, airflow_key, short_error, utc_now
 
 MAX_LISTED = 20
+# Step label of the run counts call's node rows (task_id + suffix): kept apart from the
+# main build's rows, which pipeline_health counts as the dbt_build result.
+COUNTS_STEP_SUFFIX = "_counts"
 PROBLEM_STATUSES = ("fail", "error", "runtime error", "warn")
 
 
@@ -117,6 +124,8 @@ def collect_run_results(kind, target_path, started_at=None, run_log=None, ctx=No
     summary = summarize_run_results(run_results)
     log_event(f"dbt_{kind}_results", f"dbt {kind}: {summary['counts']}", source=ALL, **summary)
     key = airflow_key(ALL, ctx)
+    if key is not None and kind == "counts":
+        key = dict(key, step=key["step"] + COUNTS_STEP_SUFFIX)
     if key is not None:
         (run_log or RunLog()).record_dbt_node_results(key, node_result_rows(run_results, utc_now()))
     return summary
@@ -152,7 +161,7 @@ def _guarded(what, action):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Collect dbt results into JSON logs and the ops tables")
-    parser.add_argument("--kind", choices=("test", "build", "freshness"), required=True)
+    parser.add_argument("--kind", choices=("test", "build", "counts", "freshness"), required=True)
     parser.add_argument("--target-path", default="dbt/target")
     parser.add_argument("--started-at", type=float, default=None)
     args = parser.parse_args(argv)
