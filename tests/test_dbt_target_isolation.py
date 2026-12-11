@@ -162,3 +162,23 @@ def test_isolation_checks_fail_when_schema_macro_ignores_target(manifests, tmp_p
     # the real project still passes
     test_dev_target_writes_only_dev_schemas(manifests)
 
+
+
+def test_pipeline_health_reads_no_dbt_table(manifests):
+    """pipeline_health is a view; dbt drops a replaced table with cascade, so the view must
+    read only sources (tables Python owns), never a model dbt rebuilds."""
+    for target, manifest in manifests.items():
+        depends = manifest["nodes"][f"model.{PROJECT}.pipeline_health"]["depends_on"]["nodes"]
+        assert depends and all(n.startswith("source.") for n in depends), (target, depends)
+
+
+def test_accuracy_kpi_is_a_table_built_from_the_daily_accuracy(manifests):
+    """The accuracy KPI reads the daily accuracy table; as a table (not a view) it survives
+    the daily table's rebuild, and dbt builds it after the daily table."""
+    nodes = manifests["prod"]["nodes"]
+    kpi = nodes[f"model.{PROJECT}.mart_outlook_accuracy_kpi"]
+    daily = nodes[f"model.{PROJECT}.mart_outlook_accuracy_daily"]
+    assert kpi["config"]["materialized"] == "table"
+    assert daily["config"]["materialized"] == "table"
+    assert kpi["depends_on"]["nodes"] == [f"model.{PROJECT}.mart_outlook_accuracy_daily"]
+    assert {kpi["schema"], daily["schema"]} == {"marts"}

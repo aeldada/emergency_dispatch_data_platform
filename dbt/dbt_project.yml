@@ -47,6 +47,7 @@ vars:
   outlook_outage_share: 0.5              # a day is an outage below this share of its reference median (outlook_department_input_days)
   outlook_outage_reference_weeks: 8      # same-weekday days in the weeks before a day that form its reference median
   outlook_weather_max_lead_days: 4       # weather adjustment only when the forecast download is at most this many local days before the outlook day
+  accuracy_window_issue_dates: 28       # headline window of the accuracy KPI: latest scored issue dates per department and lead day
   decimal_comparison_tolerance: 0.000001 # largest difference accepted when tests compare sums or decimals
   weather_overlap_days: 7                # = weather.overlap_days in config/config.yaml (history re-read window, days)
   weather_class_hours_warning_pct: 2      # G3 (provisional): warn when recomputed class hours differ from P20/P21 by more than this %
