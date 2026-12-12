@@ -36,6 +36,13 @@ Pipeline health (Stage 11, owner decisions H1-H7, X1-X4, 2026-12-02):
   * dbt_bronze_checks first runs dbt source freshness (warn only; its exit code is
     ignored), then the Bronze tests.
   The task graph, trigger rules and leaves are unchanged.
+
+Run counts: dbt_build ends with a second dbt call that builds ops.pipeline_run_row_count
+and its tests, after the main build's results are collected; it never changes the task's
+exit code (the main build's).
+
+Dev environment: every dbt call passes --target prod. Without it dbt would use the
+profile's default target dev, which writes to the dev_ schemas.
 """
 
 import sys
@@ -51,8 +58,9 @@ from airflow.utils.trigger_rule import TriggerRule
 PROJECT_DIR = "/opt/dispatch"
 PY = "/opt/project-venv/bin/python"
 DBT = "/opt/project-venv/bin/dbt"
-# dbt reads these as options of the subcommand: always place them after it
-DBT_DIRS = f"--project-dir {PROJECT_DIR}/dbt --profiles-dir {PROJECT_DIR}/dbt"
+# dbt reads these as options of the subcommand: always place them after it.
+# --target prod on every dbt call: the profile's default target is dev (dev_ schemas).
+DBT_DIRS = f"--project-dir {PROJECT_DIR}/dbt --profiles-dir {PROJECT_DIR}/dbt --target prod"
 DBT_TARGET = f"{PROJECT_DIR}/dbt/target"
 
 # The run-log callbacks run in Airflow's own Python: make the repo's src/ importable.
@@ -68,6 +76,10 @@ BRONZE_CHECKS = [
     "police_call_no_bronze_row_without_received_time",
 ]
 BRONZE_CHECKS_ARG = " ".join(BRONZE_CHECKS)
+
+# Run counts (ops.pipeline_run_row_count): built in its own dbt call after the main build
+# and its result collector, so it can read this run's node results; excluded from the main build.
+RUN_COUNTS_MODEL = "pipeline_run_row_count"
 
 WEATHER_INGEST_TASKS = ["ingest_weather_history", "ingest_weather_forecast"]
 
@@ -102,9 +114,14 @@ DBT_BRONZE_CHECKS_COMMAND = (
     f"t0=$(date +%s); {DBT} test {DBT_DIRS} --select {BRONZE_CHECKS_ARG}; rc=$?; "
     f"{collect_dbt_results('test')}; exit $rc"
 )
+# Main build, its collector, then the run counts call and its collector. The counts call
+# always runs (also after a failed build); the task returns the main build's exit code,
+# so a counts failure never fails the task.
 DBT_BUILD_COMMAND = (
-    f"t0=$(date +%s); {DBT} build {DBT_DIRS} --exclude {BRONZE_CHECKS_ARG}; rc=$?; "
-    f"{collect_dbt_results('build')}; exit $rc"
+    f"t0=$(date +%s); {DBT} build {DBT_DIRS} --exclude {BRONZE_CHECKS_ARG} {RUN_COUNTS_MODEL}; "
+    f"rc=$?; {collect_dbt_results('build')}; "
+    f"t0=$(date +%s); {DBT} build {DBT_DIRS} --select {RUN_COUNTS_MODEL}; "
+    f"{collect_dbt_results('counts')}; exit $rc"
 )
 
 

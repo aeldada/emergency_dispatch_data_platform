@@ -1066,6 +1066,207 @@ models:
         description: expected_calls × (1 + selected_effect_pct / 100); equal to expected_calls on baseline rows.
         data_tests: [not_null]
 
+  - name: mart_outlook_accuracy_daily
+    description: >
+      The stored department outlook (ops.outlook_forecast_history) against the actual calls,
+      one row per department x issue date x forecast date (lead days 1-7), also before the
+      forecast day has an actual. forecast_calls = sum of the hourly expected_calls;
+      legacy_forecast_calls = sum of the hourly legacy 52-week values (null when an hour has
+      none); actual_calls = outlook_department_input_days.day_calls. error = forecast - actual;
+      percentages are null when the actual is 0. score_status, the first that applies: no
+      actual yet, the input day's exclusion reason (clock-change, source outage, incomplete),
+      legacy forecast missing (new and legacy are compared on the same days), scored.
+      Rebuilt on every run from the current input days: late-arriving data can change an
+      actual, and its exclusion reason, of a day scored earlier. Headline window per
+      department and lead day: the latest 28 (var accuracy_window_issue_dates) issue dates
+      with a scored day, so the windows of the lead days differ. Key: department +
+      issue_date + forecast_date. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Fire/EMS', 'Police']
+      - name: issue_date
+        data_type: date
+        description: The snapshot's issue date (the department's last complete day when the outlook was built); part of the key.
+        data_tests: [not_null]
+      - name: forecast_date
+        data_type: date
+        description: Local day forecast; part of the key.
+        data_tests: [not_null]
+      - name: lead_day
+        data_type: integer
+        description: forecast_date - issue_date, 1-7.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 5, 6, 7]
+                quote: false
+      - name: forecast_hours
+        data_type: integer
+        description: Hours of the forecast day in the snapshot (24, or 23 / 25 on a clock-change day).
+        data_tests: [not_null]
+      - name: forecast_calls
+        data_type: numeric
+        description: Sum of the hourly expected_calls of the forecast day.
+        data_tests: [not_null]
+      - name: legacy_forecast_calls
+        data_type: numeric
+        description: Sum of the hourly legacy 52-week values of the forecast day; null when any hour has none.
+      - name: actual_calls
+        data_type: numeric
+        description: day_calls of outlook_department_input_days; null while the forecast day is not complete.
+      - name: error_calls
+        data_type: numeric
+        description: forecast_calls - actual_calls.
+      - name: abs_error_calls
+        data_type: numeric
+        description: Absolute error_calls.
+      - name: error_pct
+        data_type: numeric
+        description: 100 x error_calls / actual_calls; null when the actual is 0 or missing.
+      - name: abs_error_pct
+        data_type: numeric
+        description: 100 x abs_error_calls / actual_calls; null when the actual is 0 or missing.
+      - name: legacy_error_calls
+        data_type: numeric
+        description: legacy_forecast_calls - actual_calls.
+      - name: legacy_abs_error_calls
+        data_type: numeric
+        description: Absolute legacy_error_calls.
+      - name: legacy_error_pct
+        data_type: numeric
+        description: 100 x legacy_error_calls / actual_calls; null when the actual is 0 or missing.
+      - name: legacy_abs_error_pct
+        data_type: numeric
+        description: 100 x legacy_abs_error_calls / actual_calls; null when the actual is 0 or missing.
+      - name: day_type
+        data_type: text
+        description: Holiday group of the forecast day from outlook_holiday_calendar, or normal day. Holidays are scored.
+        data_tests: [not_null]
+      - name: holiday_name
+        data_type: text
+        description: Holiday from outlook_holiday_calendar; null on other days.
+      - name: exclusion_reason
+        data_type: text
+        description: The input day's exclusion reason; null on input days and on days without an actual.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['clock-change day', 'source outage day', 'incomplete day']
+      - name: score_status
+        data_type: text
+        description: no actual yet, clock-change day, source outage day, incomplete day, legacy forecast missing or scored.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['no actual yet', 'clock-change day', 'source outage day', 'incomplete day', 'legacy forecast missing', 'scored']
+      - name: is_scored
+        data_type: boolean
+        description: true when score_status is scored.
+        data_tests: [not_null]
+      - name: headline_rank
+        data_type: integer
+        description: Rank of the issue date among the scored days of the department and lead day, 1 = latest; null when not scored.
+      - name: in_headline_window
+        data_type: boolean
+        description: true when headline_rank is at most 28 (var accuracy_window_issue_dates).
+        data_tests: [not_null]
+      - name: run_id
+        data_type: text
+        description: The snapshot's run_id.
+        data_tests: [not_null]
+      - name: snapshot_at_utc
+        data_type: timestamp with time zone
+        description: When the snapshot was stored.
+        data_tests: [not_null]
+
+  - name: mart_outlook_accuracy_kpi
+    description: >
+      Accuracy of the department outlook and of the legacy 52-week value over the headline
+      window: one row per department and lead day (1-7), plus one row per department for all
+      lead days together. Input: the rows of mart_outlook_accuracy_daily in the headline
+      window (the latest 28 scored issue dates per department and lead day; the windows of
+      the lead days differ, the all-lead-days row adds up the seven). wape_pct = 100 x sum
+      |forecast - actual| / sum actual; bias_pct = 100 x sum (forecast - actual) / sum
+      actual; the same for the legacy value on the same days. Days with 0 actual calls stay
+      in the sums. A table, built after mart_outlook_accuracy_daily: dbt drops a replaced
+      table with cascade, which would drop a view reading it. Key: department + breakdown +
+      lead_day. Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police.
+        data_tests: [not_null]
+      - name: breakdown
+        data_type: text
+        description: lead day, or all lead days.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['lead day', 'all lead days']
+      - name: lead_day
+        data_type: integer
+        description: 1-7; null on the all-lead-days row.
+      - name: issue_dates_in_window
+        data_type: integer
+        description: Issue dates in the lead day's window (at most 28); null on the all-lead-days row.
+      - name: first_issue_date
+        data_type: date
+        description: Oldest issue date in the window; null while the window is empty.
+      - name: last_issue_date
+        data_type: date
+        description: Newest issue date in the window; null while the window is empty.
+      - name: days_scored
+        data_type: integer
+        description: Scored days in the window.
+        data_tests: [not_null]
+      - name: days_excluded
+        data_type: integer
+        description: Days with an exclusion reason from the window's first issue date on (all issue dates while the window is empty).
+        data_tests: [not_null]
+      - name: actual_calls
+        data_type: numeric
+        description: Sum of the actual calls in the window.
+      - name: forecast_calls
+        data_type: numeric
+        description: Sum of the forecast calls in the window.
+      - name: legacy_forecast_calls
+        data_type: numeric
+        description: Sum of the legacy forecast calls in the window.
+      - name: wape_pct
+        data_type: numeric
+        description: 100 x sum |forecast - actual| / sum actual; null when the sum of actuals is 0 or there is no scored day.
+      - name: bias_pct
+        data_type: numeric
+        description: 100 x sum (forecast - actual) / sum actual; negative = the forecast is too low.
+      - name: legacy_wape_pct
+        data_type: numeric
+        description: wape_pct of the legacy 52-week value on the same days.
+      - name: legacy_bias_pct
+        data_type: numeric
+        description: bias_pct of the legacy 52-week value on the same days.
+      - name: wape_difference_pct_points
+        data_type: numeric
+        description: wape_pct - legacy_wape_pct; negative = the department outlook is more accurate.
+      - name: window_status
+        data_type: text
+        description: full, or filling with the number of issue dates (lead day rows) or full lead days (all-lead-days row) so far.
+        data_tests: [not_null]
+
 unit_tests:
   - name: weather_demand_fills_gaps_skips_fallback
     model: mart_weather_demand_hourly
@@ -1392,3 +1593,216 @@ unit_tests:
         - {department: Fire/EMS, date_local: '2026-01-03', weekday_number: 6, day_calls: 0, weekday_median_calls: 50.0, pct_of_weekday_median: 0.0, low_day_share: 0.50, window_start_date: '2026-01-01', window_end_date: '2026-01-14', window_weeks: 2}
         - {department: Fire/EMS, date_local: '2026-01-07', weekday_number: 3, day_calls: 10, weekday_median_calls: 55.0, pct_of_weekday_median: 18.2, low_day_share: 0.50, window_start_date: '2026-01-01', window_end_date: '2026-01-14', window_weeks: 2}
         - {department: Police, date_local: '2026-01-02', weekday_number: 5, day_calls: 0, weekday_median_calls: 50.0, pct_of_weekday_median: 0.0, low_day_share: 0.50, window_start_date: '2025-12-27', window_end_date: '2026-01-09', window_weeks: 2}
+
+  - name: accuracy_zero_actual_day_is_scored_without_percentage
+    description: A day with 0 actual calls is scored; its errors are filled, its percentages are null.
+    model: mart_outlook_accuracy_daily
+    given:
+      - input: ref('outlook_forecast_history')
+        rows:
+          - {department: Police, issue_date: '2026-12-01', forecast_date: '2026-12-02', lead_day: 1, hour_utc: '2026-12-02 08:00:00+00', expected_calls: 10, legacy_52_week_hour_of_week_mean_calls: 12, run_id: r1, snapshot_at_utc: '2026-12-02 15:00:00+00'}
+      - input: ref('outlook_department_input_days')
+        rows:
+          - {department: Police, date_local: '2026-12-02', day_calls: 0, exclusion_reason: null}
+      - input: ref('outlook_holiday_calendar')
+        rows: []
+    expect:
+      rows:
+        - {department: Police, lead_day: 1, forecast_hours: 1, forecast_calls: 10, legacy_forecast_calls: 12, actual_calls: 0, error_calls: 10, abs_error_calls: 10, error_pct: null, abs_error_pct: null, legacy_error_calls: 12, legacy_error_pct: null, score_status: scored, is_scored: true, headline_rank: 1, in_headline_window: true}
+
+  - name: accuracy_unscored_days_get_their_reason
+    description: A day after the last complete day has no actual yet; a day with a legacy hour missing is not scored for either forecast; a clock-change day sums its 23 hours and is not scored.
+    model: mart_outlook_accuracy_daily
+    given:
+      - input: ref('outlook_forecast_history')
+        format: sql
+        rows: |
+          select 'Fire/EMS'::text as department, '2027-03-13'::date as issue_date, '2027-03-14'::date as forecast_date, 1 as lead_day,
+                 '2027-03-14 08:00:00+00'::timestamptz + make_interval(hours => h) as hour_utc, null::timestamp as hour_local,
+                 2.0::numeric as expected_calls, null::numeric as expected_day_calls, 1.0::numeric as legacy_52_week_hour_of_week_mean_calls,
+                 null::date as last_complete_date, 1 as forecast_day_number, null::date as run_date, 'r1'::text as run_id,
+                 '2027-03-14 15:00:00+00'::timestamptz as snapshot_at_utc
+          from generate_series(0, 22) as h
+          union all
+          select 'Police', '2027-03-13', '2027-03-15', 2, '2027-03-15 07:00:00+00'::timestamptz + make_interval(hours => h), null,
+                 5.0, null, case when h = 0 then null else 4.0 end, null, 2, null, 'r1', '2027-03-14 15:00:00+00'
+          from generate_series(0, 1) as h
+          union all
+          select 'Police', '2027-03-13', '2027-03-16', 3, '2027-03-16 07:00:00+00'::timestamptz, null,
+                 7.0, null, 6.0, null, 3, null, 'r1', '2027-03-14 15:00:00+00'
+      - input: ref('outlook_department_input_days')
+        rows:
+          - {department: Fire/EMS, date_local: '2027-03-14', day_calls: 40, exclusion_reason: clock-change day}
+          - {department: Police, date_local: '2027-03-15', day_calls: 9, exclusion_reason: null}
+      - input: ref('outlook_holiday_calendar')
+        rows: []
+    expect:
+      rows:
+        - {department: Fire/EMS, forecast_date: '2027-03-14', forecast_hours: 23, forecast_calls: '46.0', legacy_forecast_calls: '23.0', actual_calls: 40, error_calls: '6.0', exclusion_reason: clock-change day, score_status: clock-change day, is_scored: false, headline_rank: null, in_headline_window: false}
+        - {department: Police, forecast_date: '2027-03-15', forecast_hours: 2, forecast_calls: '10.0', legacy_forecast_calls: null, actual_calls: 9, error_calls: '1.0', exclusion_reason: null, score_status: legacy forecast missing, is_scored: false, headline_rank: null, in_headline_window: false}
+        - {department: Police, forecast_date: '2027-03-16', forecast_hours: 1, forecast_calls: '7.0', legacy_forecast_calls: '6.0', actual_calls: null, error_calls: null, exclusion_reason: null, score_status: no actual yet, is_scored: false, headline_rank: null, in_headline_window: false}
+
+  - name: accuracy_window_keeps_latest_28_scored_issue_dates
+    description: With 29 scored issue dates for one department and lead day, the oldest is outside the headline window.
+    model: mart_outlook_accuracy_daily
+    given:
+      - input: ref('outlook_forecast_history')
+        format: sql
+        rows: |
+          select 'Fire/EMS'::text as department, '2026-11-01'::date + d as issue_date, '2026-11-02'::date + d as forecast_date, 1 as lead_day,
+                 ('2026-11-02 08:00:00+00'::timestamptz + make_interval(days => d)) as hour_utc, null::timestamp as hour_local,
+                 10.0::numeric as expected_calls, null::numeric as expected_day_calls, 10.0::numeric as legacy_52_week_hour_of_week_mean_calls,
+                 null::date as last_complete_date, 1 as forecast_day_number, null::date as run_date, 'r'::text as run_id,
+                 '2026-12-01 15:00:00+00'::timestamptz as snapshot_at_utc
+          from generate_series(0, 28) as d
+      - input: ref('outlook_department_input_days')
+        format: sql
+        rows: |
+          select 'Fire/EMS'::text as department, '2026-11-02'::date + d as date_local, null::integer as weekday_number, 24 as n_hours,
+                 10 as day_calls, 0 as empty_hours, null::numeric as outage_reference_calls, null::text as holiday_name,
+                 null::text as holiday_group, 'normal day'::text as day_type, null::text as exclusion_reason, true as is_input_day
+          from generate_series(0, 28) as d
+      - input: ref('outlook_holiday_calendar')
+        rows: []
+    expect:
+      rows:
+        - {issue_date: '2026-11-01', headline_rank: 29, in_headline_window: false}
+        - {issue_date: '2026-11-02', headline_rank: 28, in_headline_window: true}
+        - {issue_date: '2026-11-03', headline_rank: 27, in_headline_window: true}
+        - {issue_date: '2026-11-04', headline_rank: 26, in_headline_window: true}
+        - {issue_date: '2026-11-05', headline_rank: 25, in_headline_window: true}
+        - {issue_date: '2026-11-06', headline_rank: 24, in_headline_window: true}
+        - {issue_date: '2026-11-07', headline_rank: 23, in_headline_window: true}
+        - {issue_date: '2026-11-08', headline_rank: 22, in_headline_window: true}
+        - {issue_date: '2026-11-09', headline_rank: 21, in_headline_window: true}
+        - {issue_date: '2026-11-10', headline_rank: 20, in_headline_window: true}
+        - {issue_date: '2026-11-11', headline_rank: 19, in_headline_window: true}
+        - {issue_date: '2026-11-12', headline_rank: 18, in_headline_window: true}
+        - {issue_date: '2026-11-13', headline_rank: 17, in_headline_window: true}
+        - {issue_date: '2026-11-14', headline_rank: 16, in_headline_window: true}
+        - {issue_date: '2026-11-15', headline_rank: 15, in_headline_window: true}
+        - {issue_date: '2026-11-16', headline_rank: 14, in_headline_window: true}
+        - {issue_date: '2026-11-17', headline_rank: 13, in_headline_window: true}
+        - {issue_date: '2026-11-18', headline_rank: 12, in_headline_window: true}
+        - {issue_date: '2026-11-19', headline_rank: 11, in_headline_window: true}
+        - {issue_date: '2026-11-20', headline_rank: 10, in_headline_window: true}
+        - {issue_date: '2026-11-21', headline_rank: 9, in_headline_window: true}
+        - {issue_date: '2026-11-22', headline_rank: 8, in_headline_window: true}
+        - {issue_date: '2026-11-23', headline_rank: 7, in_headline_window: true}
+        - {issue_date: '2026-11-24', headline_rank: 6, in_headline_window: true}
+        - {issue_date: '2026-11-25', headline_rank: 5, in_headline_window: true}
+        - {issue_date: '2026-11-26', headline_rank: 4, in_headline_window: true}
+        - {issue_date: '2026-11-27', headline_rank: 3, in_headline_window: true}
+        - {issue_date: '2026-11-28', headline_rank: 2, in_headline_window: true}
+        - {issue_date: '2026-11-29', headline_rank: 1, in_headline_window: true}
+
+  - name: kpi_sums_scored_window_days_and_counts_excluded
+    description: The KPI adds up the window days, keeps a 0-actual day in the sums, leaves an excluded day out and counts it; lead days without data get empty rows.
+    model: mart_outlook_accuracy_kpi
+    given:
+      - input: ref('mart_outlook_accuracy_daily')
+        rows:
+          - {department: Police, issue_date: '2026-12-01', lead_day: 1, actual_calls: 0, forecast_calls: 10, legacy_forecast_calls: 12, error_calls: 10, abs_error_calls: 10, legacy_error_calls: 12, legacy_abs_error_calls: 12, score_status: scored, in_headline_window: true}
+          - {department: Police, issue_date: '2026-12-02', lead_day: 1, actual_calls: 100, forecast_calls: 90, legacy_forecast_calls: 110, error_calls: -10, abs_error_calls: 10, legacy_error_calls: 10, legacy_abs_error_calls: 10, score_status: scored, in_headline_window: true}
+          - {department: Police, issue_date: '2026-12-03', lead_day: 1, actual_calls: 20, forecast_calls: 100, legacy_forecast_calls: 100, error_calls: 80, abs_error_calls: 80, legacy_error_calls: 80, legacy_abs_error_calls: 80, score_status: source outage day, in_headline_window: false}
+    expect:
+      rows:
+        - {department: Police, breakdown: lead day, lead_day: 1, issue_dates_in_window: 2, days_scored: 2, days_excluded: 1, actual_calls: 100, wape_pct: '20.0000000000000000', bias_pct: '0E-20', legacy_wape_pct: '22.0000000000000000', legacy_bias_pct: '22.0000000000000000', wape_difference_pct_points: '-2.0000000000000000', window_status: 'filling, 2 of 28'}
+        - {department: Police, breakdown: lead day, lead_day: 2, issue_dates_in_window: 0, days_scored: 0, days_excluded: 0, actual_calls: null, wape_pct: null, bias_pct: null, legacy_wape_pct: null, legacy_bias_pct: null, wape_difference_pct_points: null, window_status: 'filling, 0 of 28'}
+        - {department: Police, breakdown: lead day, lead_day: 3, issue_dates_in_window: 0, days_scored: 0, days_excluded: 0, actual_calls: null, wape_pct: null, bias_pct: null, legacy_wape_pct: null, legacy_bias_pct: null, wape_difference_pct_points: null, window_status: 'filling, 0 of 28'}
+        - {department: Police, breakdown: lead day, lead_day: 4, issue_dates_in_window: 0, days_scored: 0, days_excluded: 0, actual_calls: null, wape_pct: null, bias_pct: null, legacy_wape_pct: null, legacy_bias_pct: null, wape_difference_pct_points: null, window_status: 'filling, 0 of 28'}
+        - {department: Police, breakdown: lead day, lead_day: 5, issue_dates_in_window: 0, days_scored: 0, days_excluded: 0, actual_calls: null, wape_pct: null, bias_pct: null, legacy_wape_pct: null, legacy_bias_pct: null, wape_difference_pct_points: null, window_status: 'filling, 0 of 28'}
+        - {department: Police, breakdown: lead day, lead_day: 6, issue_dates_in_window: 0, days_scored: 0, days_excluded: 0, actual_calls: null, wape_pct: null, bias_pct: null, legacy_wape_pct: null, legacy_bias_pct: null, wape_difference_pct_points: null, window_status: 'filling, 0 of 28'}
+        - {department: Police, breakdown: lead day, lead_day: 7, issue_dates_in_window: 0, days_scored: 0, days_excluded: 0, actual_calls: null, wape_pct: null, bias_pct: null, legacy_wape_pct: null, legacy_bias_pct: null, wape_difference_pct_points: null, window_status: 'filling, 0 of 28'}
+        - {department: Police, breakdown: all lead days, lead_day: null, issue_dates_in_window: null, days_scored: 2, days_excluded: 1, actual_calls: 100, wape_pct: '20.0000000000000000', bias_pct: '0E-20', legacy_wape_pct: '22.0000000000000000', legacy_bias_pct: '22.0000000000000000', wape_difference_pct_points: '-2.0000000000000000', window_status: 'filling, 0 of 7 lead days full'}
+
+  - name: kpi_window_with_28_issue_dates_is_full
+    description: 28 scored issue dates for a lead day fill the window; window_status is full.
+    model: mart_outlook_accuracy_kpi
+    given:
+      - input: ref('mart_outlook_accuracy_daily')
+        rows:
+          - {department: Fire/EMS, issue_date: '2026-11-01', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 28, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-02', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 27, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-03', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 26, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-04', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 25, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-05', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 24, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-06', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 23, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-07', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 22, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-08', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 21, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-09', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 20, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-10', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 19, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-11', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 18, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-12', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 17, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-13', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 16, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-14', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 15, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-15', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 14, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-16', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 13, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-17', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 12, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-18', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 11, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-19', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 10, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-20', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 9, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-21', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 8, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-22', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 7, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-23', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 6, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-24', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 5, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-25', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 4, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-26', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 3, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-27', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 2, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-28', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 1, in_headline_window: true}
+    expect:
+      rows:
+        - {breakdown: lead day, lead_day: 1, issue_dates_in_window: 28, first_issue_date: '2026-11-01', last_issue_date: '2026-11-28', days_scored: 28, window_status: full}
+        - {breakdown: lead day, lead_day: 2, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 3, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 4, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 5, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 6, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 7, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: all lead days, lead_day: null, issue_dates_in_window: null, first_issue_date: '2026-11-01', last_issue_date: '2026-11-28', days_scored: 28, window_status: 'filling, 1 of 7 lead days full'}
+
+  - name: kpi_window_with_29_issue_dates_stays_full_without_the_oldest
+    description: With 29 scored issue dates the window stays full at 28 and the oldest issue date is left out.
+    model: mart_outlook_accuracy_kpi
+    given:
+      - input: ref('mart_outlook_accuracy_daily')
+        rows:
+          - {department: Fire/EMS, issue_date: '2026-11-01', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 29, in_headline_window: false}
+          - {department: Fire/EMS, issue_date: '2026-11-02', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 28, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-03', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 27, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-04', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 26, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-05', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 25, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-06', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 24, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-07', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 23, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-08', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 22, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-09', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 21, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-10', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 20, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-11', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 19, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-12', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 18, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-13', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 17, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-14', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 16, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-15', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 15, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-16', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 14, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-17', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 13, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-18', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 12, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-19', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 11, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-20', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 10, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-21', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 9, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-22', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 8, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-23', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 7, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-24', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 6, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-25', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 5, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-26', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 4, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-27', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 3, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-28', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 2, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-29', lead_day: 1, actual_calls: 10, forecast_calls: 11, legacy_forecast_calls: 9, error_calls: 1, abs_error_calls: 1, legacy_error_calls: -1, legacy_abs_error_calls: 1, score_status: scored, is_scored: true, headline_rank: 1, in_headline_window: true}
+    expect:
+      rows:
+        - {breakdown: lead day, lead_day: 1, issue_dates_in_window: 28, first_issue_date: '2026-11-02', last_issue_date: '2026-11-29', days_scored: 28, window_status: full}
+        - {breakdown: lead day, lead_day: 2, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 3, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 4, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 5, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 6, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: lead day, lead_day: 7, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
+        - {breakdown: all lead days, lead_day: null, issue_dates_in_window: null, first_issue_date: '2026-11-02', last_issue_date: '2026-11-29', days_scored: 28, window_status: 'filling, 1 of 7 lead days full'}

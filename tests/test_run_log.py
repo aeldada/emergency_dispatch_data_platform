@@ -448,6 +448,24 @@ def test_rerun_of_same_attempt_replaces_rows_and_retry_adds_rows(tmp_path, monke
     assert per_attempt == {1: len(BUILD), 2: len(BUILD)}
 
 
+def test_run_counts_results_are_stored_under_their_own_step(tmp_path, monkeypatch, capsys, db, log):
+    """Input: results of the run counts call inside dbt_build (kind counts): the counts
+    model failed, one test passed. Expected: rows keyed to step dbt_build_counts (not
+    dbt_build, so the main build's result is unchanged), same run and attempt; the JSON
+    line is dbt_counts_results."""
+    in_airflow(monkeypatch, "dbt_build")
+    target = write_target(tmp_path, [
+        node("model.p.pipeline_run_row_count", "error", message="relation does not exist"),
+        node("test.p.pipeline_run_row_count_key_is_unique", "pass", 1, 0)])
+    dbt_results.collect_run_results("counts", target, started("2026-12-02T14:59:00Z"), run_log=log)
+    got = node_rows(db)
+    assert {(r["run_id"], r["step"], r["attempt"]) for r in got} == {("r1", "dbt_build_counts", 1)}
+    assert {r["name"]: r["status"] for r in got} == {
+        "pipeline_run_row_count": "error", "pipeline_run_row_count_key_is_unique": "pass"}
+    (line,) = json_lines(capsys)
+    assert line["event"] == "dbt_counts_results"
+
+
 def test_stale_results_write_no_node_rows(tmp_path, monkeypatch, capsys, db, log):
     """Input: results generated before --started-at (dbt stopped before writing).
     Expected: nothing collected, no rows, one warning line."""
@@ -569,18 +587,20 @@ def test_event_hours_outside_airflow_measure_nothing(monkeypatch):
 # ---- dbt configuration -----------------------------------------------------------------
 
 def test_source_freshness_thresholds_are_the_approved_ones():
-    """Expected: warn_after 2 days (fire_ems, police), 1 day (weather), no error_after,
+    """Expected: warn_after 2 days (fire_ems, police), 26 hours (weather), no error_after,
     loaded_at_field loaded_at; var freshness_warn_after_hours gives the same hours."""
     src = yaml.safe_load((REPO / "dbt/models/bronze/sources.yml").read_text())["sources"][0]
     tables = {t["name"]: t.get("config", {}) for t in src["tables"]}
-    approved = {"fire_ems_raw": 2, "police_raw": 2, "weather_history_raw": 1, "weather_forecast_raw": 1}
-    for table, days in approved.items():
+    approved = {"fire_ems_raw": (2, "day"), "police_raw": (2, "day"),
+                "weather_history_raw": (26, "hour"), "weather_forecast_raw": (26, "hour")}
+    for table, (count, period) in approved.items():
         cfg = tables[table]
         assert cfg["loaded_at_field"] == "loaded_at", table
-        assert cfg["freshness"] == {"warn_after": {"count": days, "period": "day"}}, table
+        assert cfg["freshness"] == {"warn_after": {"count": count, "period": period}}, table
     assert "freshness" not in tables["loaded_files"]
     hours = yaml.safe_load((REPO / "dbt/dbt_project.yml").read_text())["vars"]["freshness_warn_after_hours"]
-    assert hours == {t.removesuffix("_raw"): d * 24 for t, d in approved.items()}
+    assert hours == {t.removesuffix("_raw"): count * (24 if period == "day" else 1)
+                     for t, (count, period) in approved.items()}
 
 
 def test_ops_tables_are_sources_and_health_view_is_a_view():

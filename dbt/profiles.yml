@@ -1,8 +1,23 @@
-# Connection values come only from the environment (set by bin/dbt.sh from .env).
+# Connection values come only from the environment (set by bin/dbt.sh from .env, or by
+# docker-compose.yml in the Airflow containers).
+#
+# Two targets on the same database:
+#   dev   default: every model and seed goes to a dev_ schema (dev_silver, dev_gold, ...),
+#         see macros/generate_schema_name.sql. Sources (bronze, ops) are only read.
+#   prod  the schemas the dashboard reads (silver, gold, marts, quarantine, ops). Only the
+#         DAG uses it, always with an explicit --target prod.
 emergency_dispatch:
-  target: local
+  target: dev
   outputs:
-    local:
+    dev:
+      type: postgres
+      host: "{{ env_var('PG_HOST') }}"
+      port: "{{ env_var('PG_PORT') | as_number }}"
+      user: "{{ env_var('PG_USER') }}"
+      password: "{{ env_var('PG_PASSWORD') }}"
+      dbname: "{{ env_var('PG_DATABASE') }}"
+      schema: dev_silver
+    prod:
       type: postgres
       host: "{{ env_var('PG_HOST') }}"
       port: "{{ env_var('PG_PORT') | as_number }}"

@@ -12,11 +12,18 @@
 #      with a clear message naming the variable. Values are never printed.
 #   3. Gives the values to dbt only (not to your shell) and starts
 #      dbt <your arguments> --project-dir dbt, with profiles.yml in dbt/.
+#   4. Target: dev unless you pass --target / -t yourself (the profile's
+#      default). dev writes only to dev_ schemas (dev_silver, dev_gold, ...)
+#      and only reads bronze and ops. The target in use is printed first.
+#   5. dbt's artifacts go to dbt/target-host/ (not dbt/target/), so a run
+#      from the host never overwrites the run_results.json that the Airflow
+#      dbt tasks collect from dbt/target/.
 #
 # Usage (repo root, .venv active), arguments are passed through unchanged:
 #   bin/dbt.sh debug
-#   bin/dbt.sh build
+#   bin/dbt.sh build                      # dev
 #   bin/dbt.sh test --select call_type_class
+#   bin/dbt.sh build --target prod -s x   # production schemas, on purpose only
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -51,4 +58,15 @@ for name in $REQUIRED; do
 done
 
 export DBT_PROFILES_DIR="$REPO/dbt"
+export DBT_TARGET_PATH="$REPO/dbt/target-host"
+
+# Name the target before dbt starts: the one given with --target/-t, else the default dev.
+target="dev"
+prev=""
+for arg in ${1+"$@"}; do
+  case "$arg" in --target=*) target="${arg#--target=}" ;; esac
+  case "$prev" in --target|-t) target="$arg" ;; esac
+  prev="$arg"
+done
+echo "bin/dbt.sh: target $target" >&2
 exec dbt ${1+"$@"} --project-dir "$REPO/dbt"   # ${1+"$@"}: bash 3.2-safe under set -u
