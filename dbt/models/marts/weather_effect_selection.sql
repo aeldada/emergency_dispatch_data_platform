@@ -15,6 +15,8 @@
        has no effect (sign conflict).
   When both factors have an effect, the one with the larger absolute value is applied.
   selection_reason says why the effect was chosen, or why none applies.
+  Rules 1 and 4 and the larger-factor choice are the macros of weather_effect_rules.sql,
+  shared with weather_effect_department_selection.
 #}
 
 with service as (
@@ -54,8 +56,8 @@ class_effect as (
     from service_class sc
     join effect e
       on e.factor = sc.factor
-     and (e.effect_class = sc.class
-          or (e.includes_higher_classes and sc.sort_order >= e.class_sort_order))
+     and {{ weather_effect_class_matches('e.effect_class', 'e.class_sort_order',
+                                         'e.includes_higher_classes', 'sc.class', 'sc.sort_order') }}
 ),
 
 service_effect as (
@@ -77,17 +79,12 @@ factor_effect as (
     select
         department, service_source_value, factor, class,
         effect_class, target_level, target_name,
-        effect_full_pct * effect_out_of_sample_pct < 0               as has_sign_conflict,
-        case
-            when effect_full_pct * effect_out_of_sample_pct < 0 then null
-            when abs(effect_full_pct) <= abs(effect_out_of_sample_pct) then effect_full_pct
-            else effect_out_of_sample_pct
-        end                                                         as effect_pct,
-        case
-            when effect_full_pct * effect_out_of_sample_pct < 0 then null
-            when abs(effect_full_pct) <= abs(effect_out_of_sample_pct) then 'full period'
-            else 'out of sample'
-        end                                                         as effect_value_used,
+        {{ weather_effect_has_sign_conflict('effect_full_pct', 'effect_out_of_sample_pct') }}
+                                                                    as has_sign_conflict,
+        {{ weather_effect_value('effect_full_pct', 'effect_out_of_sample_pct') }}
+                                                                    as effect_pct,
+        {{ weather_effect_value_used('effect_full_pct', 'effect_out_of_sample_pct') }}
+                                                                    as effect_value_used,
         n_levels > 1                                                as less_specific_level_dropped
     from service_effect
     where level_rank = 1
@@ -169,12 +166,7 @@ joined as (
 chosen as (
     select
         j.*,
-        case
-            when rain_effect_pct is not null
-                 and (gust_effect_pct is null or abs(rain_effect_pct) >= abs(gust_effect_pct))
-                then 'rain'
-            when gust_effect_pct is not null then 'gust'
-        end as effect_factor
+        {{ weather_effect_larger_factor('rain_effect_pct', 'gust_effect_pct') }} as effect_factor
     from joined j
 )
 

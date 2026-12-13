@@ -13,11 +13,22 @@
   from the window's first issue date on (all issue dates while the window is empty).
   window_status: full, or filling with the number of issue dates so far.
 
+  Weather-adjusted value (experimental), on the window days that have an adjusted value
+  (is_adjusted_scored):
+    adjusted_wape_pct / adjusted_bias_pct     same formulas for the adjusted value
+    baseline_wape_pct_same_days               the baseline on exactly those days
+    weather_days_scored                       of those days, the ones with a weather
+                                              effect in at least one hour
+    adjusted_label                            'experimental' while weather_days_scored is
+                                              below var weather_adjustment_min_weather_days,
+                                              then 'evaluated'
+
   A table, not a view: dbt drops a replaced table with cascade, which would drop a view
   reading it. It is built after mart_outlook_accuracy_daily in the same run.
 #}
 
 {%- set window_issue_dates = var('accuracy_window_issue_dates') -%}
+{%- set min_weather_days = var('weather_adjustment_min_weather_days') -%}
 {%- set exclusion_reasons = ['clock-change day', 'source outage day', 'incomplete day'] -%}
 
 with daily as (
@@ -49,7 +60,17 @@ per_lead as (
         sum(w.error_calls)                                               as error_calls,
         sum(w.abs_error_calls)                                           as abs_error_calls,
         sum(w.legacy_error_calls)                                        as legacy_error_calls,
-        sum(w.legacy_abs_error_calls)                                    as legacy_abs_error_calls
+        sum(w.legacy_abs_error_calls)                                    as legacy_abs_error_calls,
+        count(*) filter (where w.is_adjusted_scored)                     as adjusted_days_scored,
+        count(*) filter (where w.is_adjusted_scored and w.has_weather_adjustment)
+                                                                         as weather_days_scored,
+        sum(w.actual_calls) filter (where w.is_adjusted_scored)          as adjusted_actual_calls,
+        sum(w.adjusted_forecast_calls) filter (where w.is_adjusted_scored)
+                                                                         as adjusted_forecast_calls,
+        sum(w.adjusted_error_calls) filter (where w.is_adjusted_scored)  as adjusted_error_calls,
+        sum(w.adjusted_abs_error_calls) filter (where w.is_adjusted_scored)
+                                                                         as adjusted_abs_error_calls,
+        sum(w.abs_error_calls) filter (where w.is_adjusted_scored)       as baseline_abs_error_calls_same_days
     from grid as g
     left join daily as w
         on w.department = g.department
@@ -90,6 +111,13 @@ lead_rows as (
         p.abs_error_calls,
         p.legacy_error_calls,
         p.legacy_abs_error_calls,
+        p.adjusted_days_scored,
+        p.weather_days_scored,
+        p.adjusted_actual_calls,
+        p.adjusted_forecast_calls,
+        p.adjusted_error_calls,
+        p.adjusted_abs_error_calls,
+        p.baseline_abs_error_calls_same_days,
         case when p.issue_dates_in_window >= {{ window_issue_dates }} then 'full'
              else 'filling, ' || p.issue_dates_in_window || ' of {{ window_issue_dates }}' end
                                                                          as window_status
@@ -116,6 +144,13 @@ all_rows as (
         sum(abs_error_calls)                                             as abs_error_calls,
         sum(legacy_error_calls)                                          as legacy_error_calls,
         sum(legacy_abs_error_calls)                                      as legacy_abs_error_calls,
+        sum(adjusted_days_scored)                                        as adjusted_days_scored,
+        sum(weather_days_scored)                                         as weather_days_scored,
+        sum(adjusted_actual_calls)                                       as adjusted_actual_calls,
+        sum(adjusted_forecast_calls)                                     as adjusted_forecast_calls,
+        sum(adjusted_error_calls)                                        as adjusted_error_calls,
+        sum(adjusted_abs_error_calls)                                    as adjusted_abs_error_calls,
+        sum(baseline_abs_error_calls_same_days)                          as baseline_abs_error_calls_same_days,
         case when bool_and(window_status = 'full') then 'full'
              else 'filling, ' || count(*) filter (where window_status = 'full') || ' of 7 lead days full' end
                                                                          as window_status
@@ -150,5 +185,16 @@ select
     (100 * legacy_error_calls / nullif(actual_calls, 0))::numeric        as legacy_bias_pct,
     (100 * (abs_error_calls - legacy_abs_error_calls) / nullif(actual_calls, 0))::numeric
                                                                          as wape_difference_pct_points,
-    window_status::text                                                  as window_status
+    window_status::text                                                  as window_status,
+    adjusted_days_scored::integer                                        as adjusted_days_scored,
+    weather_days_scored::integer                                         as weather_days_scored,
+    adjusted_forecast_calls::numeric                                     as adjusted_forecast_calls,
+    (100 * adjusted_abs_error_calls / nullif(adjusted_actual_calls, 0))::numeric
+                                                                         as adjusted_wape_pct,
+    (100 * adjusted_error_calls / nullif(adjusted_actual_calls, 0))::numeric
+                                                                         as adjusted_bias_pct,
+    (100 * baseline_abs_error_calls_same_days / nullif(adjusted_actual_calls, 0))::numeric
+                                                                         as baseline_wape_pct_same_days,
+    (case when weather_days_scored >= {{ min_weather_days }} then 'evaluated'
+          else 'experimental' end)::text                                 as adjusted_label
 from combined

@@ -18,6 +18,10 @@
   on_schema_change: fail, so a column change stops the build instead of altering the table;
   changing the columns needs a planned migration of the stored history.
 
+  Weather columns (adjusted_expected_calls, weather_effect_pct, forecast_fetched_at_utc):
+  the macro add_forecast_history_weather_columns (run-operation) adds them to the table as
+  nullable columns; rows stored without them keep null there.
+
   This table is written by dbt (unlike run_log, dbt_node_result and source_event_hour,
   which Python owns).
 #}
@@ -44,5 +48,8 @@ select
     o.forecast_day_number::integer                              as forecast_day_number,
     o.as_of_date::date                                          as run_date,
     '{{ env_var("PIPELINE_RUN_ID", "manual") }}'::text          as run_id,
-    now()::timestamptz                                          as snapshot_at_utc
+    now()::timestamptz                                          as snapshot_at_utc,
+    o.adjusted_expected_calls::numeric                          as adjusted_expected_calls,
+    o.weather_effect_pct::numeric                               as weather_effect_pct,
+    o.forecast_fetched_at_utc::timestamptz                      as forecast_fetched_at_utc
 from {{ ref('mart_outlook_department_hourly') }} as o
