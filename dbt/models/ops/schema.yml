@@ -44,7 +44,9 @@ models:
       same issue date replaces only that snapshot, so the stored forecast is the latest one
       for that issue date and may include late-arriving or corrected Bronze data.
       full_refresh false (dbt build --full-refresh keeps the history); on_schema_change fail.
-      Written by dbt. Contract enforced.
+      The weather columns (adjusted_expected_calls, weather_effect_pct, forecast_fetched_at_utc)
+      are added to the table by the macro add_forecast_history_weather_columns; rows stored
+      without them keep null there. Written by dbt. Contract enforced.
     config:
       contract:
         enforced: true
@@ -107,6 +109,18 @@ models:
         data_type: timestamp with time zone
         description: When the snapshot was stored.
         data_tests: [not_null]
+      - name: adjusted_expected_calls
+        data_type: numeric
+        description: >
+          Weather-adjusted expected calls of the hour (experimental), as in the mart when it
+          was stored; equal to expected_calls when no weather effect applied. Null on rows
+          stored without the weather columns.
+      - name: weather_effect_pct
+        data_type: numeric
+        description: The department weather effect applied in the hour, in percent; null when the hour stayed at baseline or the row was stored without the weather columns.
+      - name: forecast_fetched_at_utc
+        data_type: timestamp with time zone
+        description: The weather forecast download used for the snapshot; null on rows stored without the weather columns.
 
   - name: pipeline_run_row_count
     description: >

@@ -514,8 +514,16 @@ models:
       reference day is on or before the last complete day and that have at least 2 (var
       outlook_holiday_min_reference_days) reference days; 1 on other days. No service or area
       breakdown, no month factor. legacy_52_week_hour_of_week_mean_calls is the previous
-      method (mart_outlook_hourly) summed to the department, for comparison only. Rebuilt on
-      every run. Key: hour_utc + department. Contract enforced.
+      method (mart_outlook_hourly) summed to the department, for comparison only.
+      Weather adjustment (experimental): the department effect of
+      weather_effect_department_selection for the hour's forecast rain and gust class (latest
+      download of fct_weather_forecast_hour), applied only when the hour is in that download
+      and at most 4 days (var outlook_weather_max_lead_days) after the download's local date;
+      adjusted_expected_calls = expected_calls × (1 + weather_effect_pct / 100), equal to
+      expected_calls otherwise. expected_calls stays the baseline. Police has no measured
+      department effect and is never adjusted. Limitation: heavy rain is not adjusted (the
+      Fire/EMS rain effect was measured for moderate rain only and does not include higher
+      classes). Rebuilt on every run. Key: hour_utc + department. Contract enforced.
     config:
       contract:
         enforced: true
@@ -607,6 +615,122 @@ models:
       - name: as_of_date
         data_type: date
         description: San Francisco local date of the build.
+      - name: forecast_fetched_at_utc
+        data_type: timestamp with time zone
+        description: The forecast download used for the whole outlook (the latest in fct_weather_forecast_hour); null only when there is no download.
+      - name: forecast_lead_days
+        data_type: integer
+        description: Local date of the hour minus the local date of the download.
+      - name: rain_class
+        data_type: text
+        description: Forecast rain class of the hour; null when the hour is not in the download.
+      - name: gust_class
+        data_type: text
+        description: Forecast gust class of the hour; null when the hour is not in the download.
+      - name: weather_effect_pct
+        data_type: numeric
+        description: The department weather effect applied, in percent; null when the hour stays at baseline.
+      - name: weather_effect_factor
+        data_type: text
+        description: rain or gust, the factor of the applied effect; null when none applies.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['rain', 'gust']
+      - name: weather_selection_reason
+        data_type: text
+        description: >
+          not in forecast; beyond 4-day forecast lead; otherwise the reason from
+          weather_effect_department_selection.
+        data_tests: [not_null]
+      - name: weather_value_type
+        data_type: text
+        description: adjusted when a weather effect is applied, otherwise baseline.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['baseline', 'adjusted']
+      - name: adjusted_expected_calls
+        data_type: numeric
+        description: >
+          Weather-adjusted expected calls (experimental): expected_calls × (1 +
+          weather_effect_pct / 100); equal to expected_calls when no effect applies.
+        data_tests: [not_null]
+
+  - name: weather_effect_department_selection
+    description: >
+      The department-level weather effect applied to an hour of the department outlook, for
+      every department and every combination of rain class and gust class (one row per
+      department × rain class × gust class). mart_outlook_department_hourly joins this table
+      on department and classes. Only department effects of mart_weather_impact for the
+      row's own department apply; service and call-type effects never do. The rules are the
+      shared macros of weather_effect_rules.sql, the same as weather_effect_selection: an
+      effect matches the same class, or a higher class when it includes higher classes; of
+      the full-period and out-of-sample values the smaller in absolute value is used, with
+      its sign; opposite signs mean no effect (sign conflict); with rain and gust both
+      applying, the larger absolute effect wins. Limitation: heavy rain is not adjusted (the
+      Fire/EMS rain effect was measured for moderate rain only, not for higher classes).
+      Police has no measured department effect. Key: department + rain_class + gust_class.
+      Contract enforced.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: department
+        data_type: text
+        description: Fire/EMS or Police; part of the key.
+        data_tests: [not_null]
+      - name: rain_class
+        data_type: text
+        description: Rain class of the hour; part of the key.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_rain_class')
+                field: rain_class
+      - name: gust_class
+        data_type: text
+        description: Gust class of the hour; part of the key.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_gust_class')
+                field: gust_class
+      - name: selected_effect_pct
+        data_type: numeric
+        description: The effect applied, in percent of the baseline; null when no effect applies.
+      - name: effect_factor
+        data_type: text
+        description: rain or gust; null when none applies.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['rain', 'gust']
+      - name: effect_class
+        data_type: text
+        description: The class the applied effect was measured for (advisory for warning-gust hours).
+      - name: effect_value_used
+        data_type: text
+        description: full period or out of sample.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['full period', 'out of sample']
+      - name: has_sign_conflict
+        data_type: boolean
+        description: true when the matching department effect of rain or gust has full-period and out-of-sample values with opposite signs.
+        data_tests: [not_null]
+      - name: selection_reason
+        data_type: text
+        description: >
+          larger of rain and gust; smaller of full and out-of-sample; sign conflict - not
+          applied; heavy rain - no measured effect (a class above every measured class);
+          no measured effect for this department (the class has effects, but none for this
+          department); no flagged class. The first matching reason in this order is given.
+        data_tests: [not_null]
 
   - name: mart_weather_impact
     description: >
@@ -849,8 +973,9 @@ models:
     description: >
       The weather effect applied to an hour, for every service and every combination of
       rain class and gust class (one row per service × rain class × gust class). The
-      weather-adjusted outlook and the backtest analysis join this table on service and
-      classes, so the selection rules are written only here. Per factor: an effect of
+      service-level backtest analysis (outlook_weather_backtest) joins this table on service
+      and classes. The rules are the shared macros of weather_effect_rules.sql (also used by
+      weather_effect_department_selection). Per factor: an effect of
       mart_weather_impact matches the hour's class when it is the same class, or when the
       effect includes higher classes and the hour's class is at or above it (warning
       gusts get the advisory effect); only department and service effects of the row's
@@ -941,131 +1066,6 @@ models:
           flagged class). The first matching reason in this order is given.
         data_tests: [not_null]
 
-  - name: mart_outlook_weather_adjusted
-    description: >
-      The baseline outlook with a weather adjustment from the forecast. Same rows as
-      mart_outlook_hourly (one row per hour × service × area, including Citywide), whose
-      columns are copied unchanged. The forecast is one single download for the whole
-      outlook, the latest in fct_weather_forecast_hour; its rain and gust class of each
-      hour are applied to every area (one weather value citywide). The effect comes from
-      weather_effect_selection and is applied only when the hour is in that download and
-      the lead time, from the download's local date to the hour's local date, is at most
-      4 days (var outlook_weather_max_lead_days); other rows stay at baseline.
-      adjusted_expected_calls = expected_calls × (1 + selected_effect_pct / 100).
-      Known limitation: a past adjusted outlook cannot be fully rebuilt, because the
-      baseline is rebuilt from each build date and not stored per build day.
-      Key: hour_utc + department + service_source_value + area. Contract enforced.
-    config:
-      contract:
-        enforced: true
-    columns:
-      - name: hour_utc
-        data_type: timestamp with time zone
-        description: Outlook hour in UTC; part of the key. As in mart_outlook_hourly.
-        data_tests: [not_null]
-      - name: hour_local
-        data_type: timestamp without time zone
-        description: San Francisco local hour. As in mart_outlook_hourly.
-      - name: date_local
-        data_type: date
-        description: Local date. As in mart_outlook_hourly.
-      - name: hour_of_week
-        data_type: integer
-        description: Hour-of-week slot of the baseline. As in mart_outlook_hourly.
-      - name: department
-        data_type: text
-        description: Fire/EMS or Police; part of the key.
-        data_tests: [not_null]
-      - name: service_source_value
-        data_type: text
-        description: Service as in dim_service.source_value; part of the key.
-        data_tests: [not_null]
-      - name: service_name
-        data_type: text
-        description: Service display name.
-      - name: area
-        data_type: text
-        description: One of the 42 areas, or Citywide; part of the key.
-        data_tests: [not_null]
-      - name: expected_calls
-        data_type: numeric
-        description: Baseline expected calls, unchanged from mart_outlook_hourly.
-        data_tests: [not_null]
-      - name: window_start_date
-        data_type: date
-        description: As in mart_outlook_hourly.
-      - name: window_end_date
-        data_type: date
-        description: As in mart_outlook_hourly.
-      - name: window_weeks
-        data_type: integer
-        description: As in mart_outlook_hourly.
-      - name: as_of_date
-        data_type: date
-        description: Build date; the outlook starts the day after. As in mart_outlook_hourly.
-      - name: forecast_fetched_at_utc
-        data_type: timestamp with time zone
-        description: The forecast download used for the whole outlook (the latest); null only when there is no download.
-      - name: forecast_day_number
-        data_type: integer
-        description: Outlook day, 1 = the first outlook day (as_of_date + 1) … 7.
-        data_tests: [not_null]
-      - name: forecast_lead_days
-        data_type: integer
-        description: Local date of the hour minus the local date of the download.
-      - name: precipitation_mm
-        data_type: numeric
-        description: Forecast precipitation in the hour (value labelled h+1); null when the hour is not in the download.
-      - name: wind_gusts_10m_kmh
-        data_type: numeric
-        description: Forecast maximum gust in the hour (value labelled h+1); null when the hour is not in the download.
-      - name: rain_class
-        data_type: text
-        description: Forecast rain class of the hour; null when the hour is not in the download.
-      - name: gust_class
-        data_type: text
-        description: Forecast gust class of the hour; null when the hour is not in the download.
-      - name: selected_effect_pct
-        data_type: numeric
-        description: The applied effect in percent; null when the row stays at baseline.
-      - name: effect_factor
-        data_type: text
-        description: rain or gust; null when no effect is applied.
-      - name: effect_class
-        data_type: text
-        description: The class the applied effect was measured for.
-      - name: effect_source_level
-        data_type: text
-        description: department or service.
-      - name: effect_source_name
-        data_type: text
-        description: target_name of the applied effect in mart_weather_impact.
-      - name: effect_value_used
-        data_type: text
-        description: full period or out of sample.
-      - name: has_sign_conflict
-        data_type: boolean
-        description: From weather_effect_selection; false when the hour is not in the forecast or beyond the lead time.
-        data_tests: [not_null]
-      - name: selection_reason
-        data_type: text
-        description: >
-          not in forecast; beyond 4-day forecast lead; otherwise the reason from
-          weather_effect_selection.
-        data_tests: [not_null]
-      - name: value_type
-        data_type: text
-        description: adjusted when an effect is applied, otherwise baseline.
-        data_tests:
-          - not_null
-          - accepted_values:
-              arguments:
-                values: ['baseline', 'adjusted']
-      - name: adjusted_expected_calls
-        data_type: numeric
-        description: expected_calls × (1 + selected_effect_pct / 100); equal to expected_calls on baseline rows.
-        data_tests: [not_null]
-
   - name: mart_outlook_accuracy_daily
     description: >
       The stored department outlook (ops.outlook_forecast_history) against the actual calls,
@@ -1080,7 +1080,9 @@ models:
       actual, and its exclusion reason, of a day scored earlier. Headline window per
       department and lead day: the latest 28 (var accuracy_window_issue_dates) issue dates
       with a scored day, so the windows of the lead days differ. Key: department +
-      issue_date + forecast_date. Contract enforced.
+      issue_date + forecast_date. The weather-adjusted value (experimental) is scored on the
+      scored days that have one (is_adjusted_scored), with the same error formulas; history
+      rows without adjusted values have none. Contract enforced.
     config:
       contract:
         enforced: true
@@ -1148,6 +1150,31 @@ models:
       - name: legacy_abs_error_pct
         data_type: numeric
         description: 100 x legacy_abs_error_calls / actual_calls; null when the actual is 0 or missing.
+      - name: adjusted_forecast_calls
+        data_type: numeric
+        description: Sum of the hourly weather-adjusted values (experimental); null when any hour has none (history rows without adjusted values).
+      - name: adjusted_error_calls
+        data_type: numeric
+        description: adjusted_forecast_calls - actual_calls.
+      - name: adjusted_abs_error_calls
+        data_type: numeric
+        description: Absolute adjusted_error_calls.
+      - name: adjusted_error_pct
+        data_type: numeric
+        description: 100 x adjusted_error_calls / actual_calls; null when the actual is 0 or missing.
+      - name: adjusted_abs_error_pct
+        data_type: numeric
+        description: 100 x adjusted_abs_error_calls / actual_calls; null when the actual is 0 or missing.
+      - name: weather_adjusted_hours
+        data_type: integer
+        description: Hours of the day with a weather effect; null without an adjusted value.
+      - name: has_weather_adjustment
+        data_type: boolean
+        description: true when at least one hour of the day had a weather effect (a weather day); null without an adjusted value.
+      - name: is_adjusted_scored
+        data_type: boolean
+        description: true when the day is scored and has an adjusted value.
+        data_tests: [not_null]
       - name: day_type
         data_type: text
         description: Holiday group of the forecast day from outlook_holiday_calendar, or normal day. Holidays are scored.
@@ -1199,7 +1226,10 @@ models:
       the lead days differ, the all-lead-days row adds up the seven). wape_pct = 100 x sum
       |forecast - actual| / sum actual; bias_pct = 100 x sum (forecast - actual) / sum
       actual; the same for the legacy value on the same days. Days with 0 actual calls stay
-      in the sums. A table, built after mart_outlook_accuracy_daily: dbt drops a replaced
+      in the sums. The weather-adjusted value (experimental) is measured on the window days
+      that have one, next to the baseline on the same days; adjusted_label stays
+      experimental until 20 weather days are scored (var weather_adjustment_min_weather_days).
+      A table, built after mart_outlook_accuracy_daily: dbt drops a replaced
       table with cascade, which would drop a view reading it. Key: department + breakdown +
       lead_day. Contract enforced.
     config:
@@ -1266,6 +1296,34 @@ models:
         data_type: text
         description: full, or filling with the number of issue dates (lead day rows) or full lead days (all-lead-days row) so far.
         data_tests: [not_null]
+      - name: adjusted_days_scored
+        data_type: integer
+        description: Window days that have a weather-adjusted value (is_adjusted_scored).
+        data_tests: [not_null]
+      - name: weather_days_scored
+        data_type: integer
+        description: Of those days, the ones with a weather effect in at least one hour.
+        data_tests: [not_null]
+      - name: adjusted_forecast_calls
+        data_type: numeric
+        description: Sum of the adjusted forecast calls on those days.
+      - name: adjusted_wape_pct
+        data_type: numeric
+        description: wape_pct of the weather-adjusted value, on the days with an adjusted value.
+      - name: adjusted_bias_pct
+        data_type: numeric
+        description: bias_pct of the weather-adjusted value, on the days with an adjusted value.
+      - name: baseline_wape_pct_same_days
+        data_type: numeric
+        description: wape_pct of the baseline on exactly the days of adjusted_wape_pct.
+      - name: adjusted_label
+        data_type: text
+        description: experimental while weather_days_scored is below 20 (var weather_adjustment_min_weather_days), then evaluated.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['experimental', 'evaluated']
 
 unit_tests:
   - name: weather_demand_fills_gaps_skips_fallback
@@ -1466,72 +1524,6 @@ unit_tests:
         - {rain_class: moderate, selected_effect_pct: 11.8, selection_reason: smaller of full and out-of-sample}
         - {rain_class: heavy, selected_effect_pct: null, selection_reason: heavy rain - no measured effect}
 
-  - name: outlook_applies_forecast_classes
-    model: mart_outlook_weather_adjusted
-    given:
-      - input: ref('mart_outlook_hourly')
-        rows:
-          - {hour_utc: '2026-12-08 18:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-          - {hour_utc: '2026-12-08 19:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-          - {hour_utc: '2026-12-08 20:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-          - {hour_utc: '2026-12-08 21:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-          - {hour_utc: '2026-12-08 22:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-          - {hour_utc: '2026-12-08 18:00:00+00', date_local: '2026-12-08', department: Police, service_source_value: Police, area: Citywide, expected_calls: 4, as_of_date: '2026-12-07'}
-      - input: ref('fct_weather_forecast_hour')
-        format: sql
-        rows: |
-            select '2026-12-07 14:30:00+00'::timestamptz as fetched_at_utc, '2026-12-08 18:00:00+00'::timestamptz as hour_utc, null::numeric as precipitation_mm, null::numeric as wind_gusts_10m_kmh, 'moderate'::text as rain_class, 'below advisory'::text as gust_class
-            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-08 19:00:00+00'::timestamptz, null::numeric, null::numeric, 'none'::text, 'advisory'::text
-            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-08 20:00:00+00'::timestamptz, null::numeric, null::numeric, 'none'::text, 'warning'::text
-            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-08 21:00:00+00'::timestamptz, null::numeric, null::numeric, 'heavy'::text, 'below advisory'::text
-            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-08 22:00:00+00'::timestamptz, null::numeric, null::numeric, 'moderate'::text, 'advisory'::text
-      - input: ref('weather_effect_selection')
-        format: sql
-        rows: |
-            select 'Fire/EMS'::text as department, 'EMS'::text as service_source_value, 'moderate'::text as rain_class, 'below advisory'::text as gust_class, 11.8::numeric as selected_effect_pct, 'rain'::text as effect_factor, 'moderate'::text as effect_class, 'department'::text as effect_source_level, 'Fire/EMS'::text as effect_source_name, 'full period'::text as effect_value_used, false as has_sign_conflict, 'smaller of full and out-of-sample'::text as selection_reason
-            union all select 'Fire/EMS'::text, 'EMS'::text, 'none'::text, 'advisory'::text, 7.8::numeric, 'gust'::text, 'advisory'::text, 'department'::text, 'Fire/EMS'::text, 'full period'::text, false, 'smaller of full and out-of-sample'::text
-            union all select 'Fire/EMS'::text, 'EMS'::text, 'none'::text, 'warning'::text, 7.8::numeric, 'gust'::text, 'advisory'::text, 'department'::text, 'Fire/EMS'::text, 'full period'::text, false, 'smaller of full and out-of-sample'::text
-            union all select 'Fire/EMS'::text, 'EMS'::text, 'heavy'::text, 'below advisory'::text, null::numeric, null::text, null::text, null::text, null::text, null::text, false, 'heavy rain - no measured effect'::text
-            union all select 'Fire/EMS'::text, 'EMS'::text, 'moderate'::text, 'advisory'::text, 11.8::numeric, 'rain'::text, 'moderate'::text, 'department'::text, 'Fire/EMS'::text, 'full period'::text, false, 'larger of rain and gust'::text
-            union all select 'Police'::text, 'Police'::text, 'moderate'::text, 'below advisory'::text, null::numeric, null::text, null::text, null::text, null::text, null::text, false, 'no measured effect for this service'::text
-    expect:
-      rows:
-        - {hour_utc: '2026-12-08 18:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: smaller of full and out-of-sample}
-        - {hour_utc: '2026-12-08 19:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: advisory, value_type: adjusted, adjusted_expected_calls: '10.78000000000000000000', selection_reason: smaller of full and out-of-sample}
-        - {hour_utc: '2026-12-08 20:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: advisory, value_type: adjusted, adjusted_expected_calls: '10.78000000000000000000', selection_reason: smaller of full and out-of-sample}
-        - {hour_utc: '2026-12-08 21:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: null, value_type: baseline, adjusted_expected_calls: '10.00000000000000000000', selection_reason: heavy rain - no measured effect}
-        - {hour_utc: '2026-12-08 22:00:00+00', service_source_value: EMS, forecast_day_number: 1, forecast_lead_days: 1, effect_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: larger of rain and gust}
-        - {hour_utc: '2026-12-08 18:00:00+00', service_source_value: Police, forecast_day_number: 1, forecast_lead_days: 1, effect_class: null, value_type: baseline, adjusted_expected_calls: '4.00000000000000000000', selection_reason: no measured effect for this service}
-
-  - name: outlook_lead_and_forecast_coverage
-    model: mart_outlook_weather_adjusted
-    given:
-      - input: ref('mart_outlook_hourly')
-        rows:
-          - {hour_utc: '2026-12-08 18:00:00+00', date_local: '2026-12-08', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-          - {hour_utc: '2026-12-11 18:00:00+00', date_local: '2026-12-11', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-          - {hour_utc: '2026-12-12 18:00:00+00', date_local: '2026-12-12', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-          - {hour_utc: '2026-12-14 18:00:00+00', date_local: '2026-12-14', department: Fire/EMS, service_source_value: EMS, area: Citywide, expected_calls: 10, as_of_date: '2026-12-07'}
-      - input: ref('fct_weather_forecast_hour')
-        format: sql
-        rows: |
-            select '2026-12-07 14:30:00+00'::timestamptz as fetched_at_utc, '2026-12-08 18:00:00+00'::timestamptz as hour_utc, null::numeric as precipitation_mm, null::numeric as wind_gusts_10m_kmh, 'moderate'::text as rain_class, 'below advisory'::text as gust_class
-            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-11 18:00:00+00'::timestamptz, null::numeric, null::numeric, 'moderate'::text, 'below advisory'::text
-            union all select '2026-12-07 14:30:00+00'::timestamptz, '2026-12-12 18:00:00+00'::timestamptz, null::numeric, null::numeric, 'moderate'::text, 'below advisory'::text
-            union all select '2026-12-06 14:30:00+00'::timestamptz, '2026-12-08 18:00:00+00'::timestamptz, null::numeric, null::numeric, 'none'::text, 'below advisory'::text
-            union all select '2026-12-06 14:30:00+00'::timestamptz, '2026-12-14 18:00:00+00'::timestamptz, null::numeric, null::numeric, 'moderate'::text, 'below advisory'::text
-      - input: ref('weather_effect_selection')
-        format: sql
-        rows: |
-            select 'Fire/EMS'::text as department, 'EMS'::text as service_source_value, 'moderate'::text as rain_class, 'below advisory'::text as gust_class, 11.8::numeric as selected_effect_pct, 'rain'::text as effect_factor, 'moderate'::text as effect_class, 'department'::text as effect_source_level, 'Fire/EMS'::text as effect_source_name, 'full period'::text as effect_value_used, false as has_sign_conflict, 'smaller of full and out-of-sample'::text as selection_reason
-            union all select 'Fire/EMS'::text, 'EMS'::text, 'none'::text, 'below advisory'::text, null::numeric, null::text, null::text, null::text, null::text, null::text, false, 'no flagged class'::text
-    expect:
-      rows:
-        - {hour_utc: '2026-12-08 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 1, forecast_lead_days: 1, rain_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: smaller of full and out-of-sample}
-        - {hour_utc: '2026-12-11 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 4, forecast_lead_days: 4, rain_class: moderate, value_type: adjusted, adjusted_expected_calls: '11.18000000000000000000', selection_reason: smaller of full and out-of-sample}
-        - {hour_utc: '2026-12-12 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 5, forecast_lead_days: 5, rain_class: moderate, value_type: baseline, adjusted_expected_calls: '10.00000000000000000000', selection_reason: beyond 4-day forecast lead}
-        - {hour_utc: '2026-12-14 18:00:00+00', forecast_fetched_at_utc: '2026-12-07 14:30:00+00', forecast_day_number: 7, forecast_lead_days: 7, rain_class: null, value_type: baseline, adjusted_expected_calls: '10.00000000000000000000', selection_reason: not in forecast}
-
   - name: left_out_days_below_half_weekday_median
     model: outlook_left_out_days
     description: >
@@ -1621,15 +1613,18 @@ unit_tests:
                  '2027-03-14 08:00:00+00'::timestamptz + make_interval(hours => h) as hour_utc, null::timestamp as hour_local,
                  2.0::numeric as expected_calls, null::numeric as expected_day_calls, 1.0::numeric as legacy_52_week_hour_of_week_mean_calls,
                  null::date as last_complete_date, 1 as forecast_day_number, null::date as run_date, 'r1'::text as run_id,
-                 '2027-03-14 15:00:00+00'::timestamptz as snapshot_at_utc
+                 '2027-03-14 15:00:00+00'::timestamptz as snapshot_at_utc,
+                 2.0::numeric as adjusted_expected_calls, null::numeric as weather_effect_pct, null::timestamptz as forecast_fetched_at_utc
           from generate_series(0, 22) as h
           union all
           select 'Police', '2027-03-13', '2027-03-15', 2, '2027-03-15 07:00:00+00'::timestamptz + make_interval(hours => h), null,
-                 5.0, null, case when h = 0 then null else 4.0 end, null, 2, null, 'r1', '2027-03-14 15:00:00+00'
+                 5.0, null, case when h = 0 then null else 4.0 end, null, 2, null, 'r1', '2027-03-14 15:00:00+00',
+                 null, null, null
           from generate_series(0, 1) as h
           union all
           select 'Police', '2027-03-13', '2027-03-16', 3, '2027-03-16 07:00:00+00'::timestamptz, null,
-                 7.0, null, 6.0, null, 3, null, 'r1', '2027-03-14 15:00:00+00'
+                 7.0, null, 6.0, null, 3, null, 'r1', '2027-03-14 15:00:00+00',
+                 7.0, null, null
       - input: ref('outlook_department_input_days')
         rows:
           - {department: Fire/EMS, date_local: '2027-03-14', day_calls: 40, exclusion_reason: clock-change day}
@@ -1653,7 +1648,8 @@ unit_tests:
                  ('2026-11-02 08:00:00+00'::timestamptz + make_interval(days => d)) as hour_utc, null::timestamp as hour_local,
                  10.0::numeric as expected_calls, null::numeric as expected_day_calls, 10.0::numeric as legacy_52_week_hour_of_week_mean_calls,
                  null::date as last_complete_date, 1 as forecast_day_number, null::date as run_date, 'r'::text as run_id,
-                 '2026-12-01 15:00:00+00'::timestamptz as snapshot_at_utc
+                 '2026-12-01 15:00:00+00'::timestamptz as snapshot_at_utc,
+                 10.0::numeric as adjusted_expected_calls, null::numeric as weather_effect_pct, null::timestamptz as forecast_fetched_at_utc
           from generate_series(0, 28) as d
       - input: ref('outlook_department_input_days')
         format: sql
@@ -1806,3 +1802,246 @@ unit_tests:
         - {breakdown: lead day, lead_day: 6, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
         - {breakdown: lead day, lead_day: 7, issue_dates_in_window: 0, first_issue_date: null, last_issue_date: null, days_scored: 0, window_status: 'filling, 0 of 28'}
         - {breakdown: all lead days, lead_day: null, issue_dates_in_window: null, first_issue_date: '2026-11-02', last_issue_date: '2026-11-29', days_scored: 28, window_status: 'filling, 1 of 7 lead days full'}
+
+  - name: department_selection_applies_department_effects_only
+    description: >
+      Only the department's own department effects apply (the service effect of Traffic
+      Collision and the call-type gust effect are ignored); smaller of full and
+      out-of-sample; warning gusts get the advisory effect; the larger of rain and gust
+      wins; heavy rain has no measured effect; Police has no effect.
+    model: weather_effect_department_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+          - {department: Fire/EMS, source_value: Traffic Collision, service_name: Traffic Collision}
+          - {department: Police, source_value: Police, service_name: Police}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: none, sort_order: 1}
+          - {rain_class: moderate, sort_order: 4}
+          - {rain_class: heavy, sort_order: 5}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+          - {gust_class: advisory, sort_order: 2}
+          - {gust_class: warning, sort_order: 3}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: department, target_name: Fire/EMS, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 11.8, effect_out_of_sample_pct: 13.9}
+          - {target_level: service, target_name: Traffic Collision, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 30.7, effect_out_of_sample_pct: 34.8}
+          - {target_level: department, target_name: Fire/EMS, factor: gust, class: advisory, class_sort_order: 2, includes_higher_classes: true, effect_full_pct: 22.4, effect_out_of_sample_pct: 7.8}
+          - {target_level: call_type, target_name: Electrical Hazard, parent_service: Fire, factor: gust, class: advisory, class_sort_order: 2, includes_higher_classes: true, effect_full_pct: 528.3, effect_out_of_sample_pct: 582.9}
+    expect:
+      rows:
+        - {department: Fire/EMS, rain_class: none, gust_class: below advisory, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: no flagged class}
+        - {department: Fire/EMS, rain_class: none, gust_class: advisory, selected_effect_pct: 7.8, effect_factor: gust, effect_value_used: out of sample, has_sign_conflict: false, selection_reason: smaller of full and out-of-sample}
+        - {department: Fire/EMS, rain_class: none, gust_class: warning, selected_effect_pct: 7.8, effect_factor: gust, effect_value_used: out of sample, has_sign_conflict: false, selection_reason: smaller of full and out-of-sample}
+        - {department: Fire/EMS, rain_class: moderate, gust_class: below advisory, selected_effect_pct: 11.8, effect_factor: rain, effect_value_used: full period, has_sign_conflict: false, selection_reason: smaller of full and out-of-sample}
+        - {department: Fire/EMS, rain_class: moderate, gust_class: advisory, selected_effect_pct: 11.8, effect_factor: rain, effect_value_used: full period, has_sign_conflict: false, selection_reason: larger of rain and gust}
+        - {department: Fire/EMS, rain_class: moderate, gust_class: warning, selected_effect_pct: 11.8, effect_factor: rain, effect_value_used: full period, has_sign_conflict: false, selection_reason: larger of rain and gust}
+        - {department: Fire/EMS, rain_class: heavy, gust_class: below advisory, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: heavy rain - no measured effect}
+        - {department: Fire/EMS, rain_class: heavy, gust_class: advisory, selected_effect_pct: 7.8, effect_factor: gust, effect_value_used: out of sample, has_sign_conflict: false, selection_reason: smaller of full and out-of-sample}
+        - {department: Fire/EMS, rain_class: heavy, gust_class: warning, selected_effect_pct: 7.8, effect_factor: gust, effect_value_used: out of sample, has_sign_conflict: false, selection_reason: smaller of full and out-of-sample}
+        - {department: Police, rain_class: none, gust_class: below advisory, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: no flagged class}
+        - {department: Police, rain_class: none, gust_class: advisory, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: no measured effect for this department}
+        - {department: Police, rain_class: none, gust_class: warning, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: no measured effect for this department}
+        - {department: Police, rain_class: moderate, gust_class: below advisory, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: no measured effect for this department}
+        - {department: Police, rain_class: moderate, gust_class: advisory, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: no measured effect for this department}
+        - {department: Police, rain_class: moderate, gust_class: warning, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: no measured effect for this department}
+        - {department: Police, rain_class: heavy, gust_class: below advisory, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: heavy rain - no measured effect}
+        - {department: Police, rain_class: heavy, gust_class: advisory, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: heavy rain - no measured effect}
+        - {department: Police, rain_class: heavy, gust_class: warning, selected_effect_pct: null, effect_factor: null, effect_value_used: null, has_sign_conflict: false, selection_reason: heavy rain - no measured effect}
+
+  - name: department_selection_sign_conflict_not_applied
+    description: A department effect whose full-period and out-of-sample values have opposite signs is not applied.
+    model: weather_effect_department_selection
+    given:
+      - input: ref('dim_service')
+        rows:
+          - {department: Fire/EMS, source_value: EMS, service_name: EMS}
+      - input: ref('dim_rain_class')
+        rows:
+          - {rain_class: moderate, sort_order: 4}
+      - input: ref('dim_gust_class')
+        rows:
+          - {gust_class: below advisory, sort_order: 1}
+      - input: ref('mart_weather_impact')
+        rows:
+          - {target_level: department, target_name: Fire/EMS, factor: rain, class: moderate, class_sort_order: 4, includes_higher_classes: false, effect_full_pct: 5.0, effect_out_of_sample_pct: -3.0}
+    expect:
+      rows:
+        - {department: Fire/EMS, rain_class: moderate, gust_class: below advisory, selected_effect_pct: null, effect_factor: null, has_sign_conflict: true, selection_reason: sign conflict - not applied}
+
+  - name: department_outlook_applies_weather_within_lead
+    description: >
+      The latest download is used (an older download with rain on 12-16 is ignored). Fire/EMS
+      hours get the department effect up to lead 4 (moderate rain x 1.118, advisory gusts
+      x 1.078, moderate rain with warning gusts x 1.118); heavy rain, lead 5 and an hour
+      outside the download stay at baseline; Police is never adjusted. expected_calls stays
+      the baseline (40 calls per day x hourly share 0.25 = 10). Numbers are written with the
+      full scale the model returns, because the unit test compares them as text.
+    model: mart_outlook_department_hourly
+    given:
+      - input: ref('mart_demand_hourly')
+        format: sql
+        rows: |
+          select ('2026-12-03 18:00:00+00'::timestamptz + make_interval(days => d, hours => h)) as hour_utc,
+                 null::timestamp as hour_local, ('2026-12-03'::date + d) as date_local, null::text as weekday,
+                 null::integer as weekday_number, null::integer as hour_of_day, null::integer as hour_of_week,
+                 null::integer as month, null::integer as year, false as is_repeated_fallback_hour,
+                 dep as department, dep as service_source_value, dep as service_name, 'Citywide'::text as area,
+                 case when d = 7 then 0 when h = 0 then 1 else 3 end as demand_calls,
+                 null::integer as calls_911, null::integer as calls_hsoc, null::integer as calls_officer_initiated
+          from generate_series(0, 7) as d, generate_series(0, 1) as h, unnest(array['Fire/EMS', 'Police']) as dep
+      - input: ref('outlook_department_input_days')
+        format: sql
+        rows: |
+          select dep as department, ('2026-12-03'::date + d) as date_local,
+                 extract(isodow from '2026-12-03'::date + d)::integer as weekday_number, 24 as n_hours,
+                 40 as day_calls, 0 as empty_hours, null::numeric as outage_reference_calls, null::text as holiday_name,
+                 null::text as holiday_group, 'normal day'::text as day_type, null::text as exclusion_reason, true as is_input_day
+          from generate_series(0, 6) as d, unnest(array['Fire/EMS', 'Police']) as dep
+      - input: ref('dim_time')
+        format: sql
+        rows: |
+          with hours as (
+              select '2026-12-03 08:00:00+00'::timestamptz + make_interval(days => d, hours => h) as hour_utc
+              from generate_series(0, 6) as d, generate_series(0, 23) as h
+              union all
+              select '2026-12-10 18:00:00+00'::timestamptz + make_interval(days => d)
+              from generate_series(0, 6) as d
+          )
+          select hour_utc, (hour_utc at time zone 'America/Los_Angeles') as hour_local,
+                 (hour_utc at time zone 'America/Los_Angeles')::date as date_local, null::text as weekday,
+                 extract(isodow from hour_utc at time zone 'America/Los_Angeles')::integer as weekday_number,
+                 extract(hour from hour_utc at time zone 'America/Los_Angeles')::integer as hour_of_day,
+                 ((extract(isodow from hour_utc at time zone 'America/Los_Angeles') - 1) * 24
+                   + extract(hour from hour_utc at time zone 'America/Los_Angeles'))::integer as hour_of_week,
+                 null::integer as iso_week, null::integer as iso_year, null::integer as month, null::integer as year,
+                 false as is_repeated_fallback_hour, false as is_future
+          from hours
+      - input: ref('outlook_holiday_calendar')
+        rows: []
+      - input: ref('mart_outlook_hourly')
+        rows: []
+      - input: ref('fct_weather_forecast_hour')
+        format: sql
+        rows: |
+          select '2026-12-10 14:30:00+00'::timestamptz as fetched_at_utc, null::date as fetch_date_local, hour_utc::timestamptz as hour_utc,
+                 null::timestamp as hour_local, null::date as date_local, null::numeric as precipitation_mm,
+                 null::timestamptz as precipitation_source_hour_utc, null::numeric as wind_gusts_10m_kmh,
+                 null::timestamptz as gust_source_hour_utc, rain_class, gust_class, null::text as run_id
+          from (values ('2026-12-10 18:00:00+00', 'moderate', 'below advisory'),
+                       ('2026-12-11 18:00:00+00', 'heavy', 'below advisory'),
+                       ('2026-12-12 18:00:00+00', 'none', 'advisory'),
+                       ('2026-12-13 18:00:00+00', 'moderate', 'warning'),
+                       ('2026-12-14 18:00:00+00', 'moderate', 'below advisory'),
+                       ('2026-12-15 18:00:00+00', 'moderate', 'below advisory')) as v(hour_utc, rain_class, gust_class)
+          union all
+          select '2026-12-09 14:30:00+00'::timestamptz, null, '2026-12-16 18:00:00+00'::timestamptz, null, null, null, null, null, null,
+                 'moderate', 'below advisory', null
+      - input: ref('weather_effect_department_selection')
+        format: sql
+        rows: |
+          select department, rain_class, gust_class, selected_effect_pct, effect_factor, null::text as effect_class,
+                 null::text as effect_value_used, false as has_sign_conflict, selection_reason
+          from (values ('Fire/EMS', 'moderate', 'below advisory', 11.8, 'rain', 'smaller of full and out-of-sample'),
+                       ('Fire/EMS', 'heavy', 'below advisory', null, null, 'heavy rain - no measured effect'),
+                       ('Fire/EMS', 'none', 'advisory', 7.8, 'gust', 'smaller of full and out-of-sample'),
+                       ('Fire/EMS', 'moderate', 'warning', 11.8, 'rain', 'larger of rain and gust'),
+                       ('Police', 'moderate', 'below advisory', null, null, 'no measured effect for this department'),
+                       ('Police', 'heavy', 'below advisory', null, null, 'heavy rain - no measured effect'),
+                       ('Police', 'none', 'advisory', null, null, 'no measured effect for this department'),
+                       ('Police', 'moderate', 'warning', null, null, 'no measured effect for this department'))
+               as v(department, rain_class, gust_class, selected_effect_pct, effect_factor, selection_reason)
+    expect:
+      rows:
+        - {department: Fire/EMS, hour_utc: '2026-12-10 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 0, weather_effect_pct: 11.8, weather_value_type: adjusted, weather_selection_reason: smaller of full and out-of-sample, adjusted_expected_calls: '11.1800000000000000000000000000000000000000000000000000000000000000000000000000'}
+        - {department: Fire/EMS, hour_utc: '2026-12-11 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 1, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: heavy rain - no measured effect, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Fire/EMS, hour_utc: '2026-12-12 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 2, weather_effect_pct: 7.8, weather_value_type: adjusted, weather_selection_reason: smaller of full and out-of-sample, adjusted_expected_calls: '10.7800000000000000000000000000000000000000000000000000000000000000000000000000'}
+        - {department: Fire/EMS, hour_utc: '2026-12-13 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 3, weather_effect_pct: 11.8, weather_value_type: adjusted, weather_selection_reason: larger of rain and gust, adjusted_expected_calls: '11.1800000000000000000000000000000000000000000000000000000000000000000000000000'}
+        - {department: Fire/EMS, hour_utc: '2026-12-14 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 4, weather_effect_pct: 11.8, weather_value_type: adjusted, weather_selection_reason: smaller of full and out-of-sample, adjusted_expected_calls: '11.1800000000000000000000000000000000000000000000000000000000000000000000000000'}
+        - {department: Fire/EMS, hour_utc: '2026-12-15 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 5, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: beyond 4-day forecast lead, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Fire/EMS, hour_utc: '2026-12-16 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 6, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: not in forecast, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Police, hour_utc: '2026-12-10 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 0, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: no measured effect for this department, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Police, hour_utc: '2026-12-11 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 1, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: heavy rain - no measured effect, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Police, hour_utc: '2026-12-12 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 2, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: no measured effect for this department, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Police, hour_utc: '2026-12-13 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 3, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: no measured effect for this department, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Police, hour_utc: '2026-12-14 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 4, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: no measured effect for this department, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Police, hour_utc: '2026-12-15 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 5, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: beyond 4-day forecast lead, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+        - {department: Police, hour_utc: '2026-12-16 18:00:00+00', expected_calls: '10.00000000000000000000000000000000000000000000000000000000', forecast_fetched_at_utc: '2026-12-10 14:30:00+00', forecast_lead_days: 6, weather_effect_pct: null, weather_value_type: baseline, weather_selection_reason: not in forecast, adjusted_expected_calls: '10.00000000000000000000000000000000000000000000000000000000'}
+
+  - name: accuracy_adjusted_value_scored_next_to_baseline
+    description: >
+      The adjusted day value is the sum of the hourly adjusted values with the same error
+      formulas; a weather day is a day with at least one adjusted hour; a snapshot without
+      adjusted values has no adjusted score but keeps its baseline score.
+    model: mart_outlook_accuracy_daily
+    given:
+      - input: ref('outlook_forecast_history')
+        format: sql
+        rows: |
+          select 'Fire/EMS'::text as department, '2026-12-01'::date as issue_date, '2026-12-02'::date as forecast_date, 1 as lead_day,
+                 '2026-12-02 08:00:00+00'::timestamptz + make_interval(hours => h) as hour_utc, null::timestamp as hour_local,
+                 5.0::numeric as expected_calls, null::numeric as expected_day_calls, 5.0::numeric as legacy_52_week_hour_of_week_mean_calls,
+                 null::date as last_complete_date, 1 as forecast_day_number, null::date as run_date, 'r1'::text as run_id,
+                 '2026-12-02 15:00:00+00'::timestamptz as snapshot_at_utc,
+                 case when h = 0 then 5.59 else 5.0 end::numeric as adjusted_expected_calls,
+                 case when h = 0 then 11.8 end::numeric as weather_effect_pct,
+                 '2026-12-01 14:30:00+00'::timestamptz as forecast_fetched_at_utc
+          from generate_series(0, 1) as h
+          union all
+          select 'Fire/EMS', '2026-12-02', '2026-12-03', 1, '2026-12-03 08:00:00+00'::timestamptz + make_interval(hours => h), null,
+                 5.0, null, 5.0, null, 1, null, 'r1', '2026-12-03 15:00:00+00', 5.0, null, '2026-12-02 14:30:00+00'
+          from generate_series(0, 1) as h
+          union all
+          select 'Police', '2026-12-01', '2026-12-02', 1, '2026-12-02 08:00:00+00'::timestamptz, null,
+                 8.0, null, 8.0, null, 1, null, 'r0', '2026-12-02 15:00:00+00', null, null, null
+      - input: ref('outlook_department_input_days')
+        rows:
+          - {department: Fire/EMS, date_local: '2026-12-02', day_calls: 12, exclusion_reason: null}
+          - {department: Fire/EMS, date_local: '2026-12-03', day_calls: 9, exclusion_reason: null}
+          - {department: Police, date_local: '2026-12-02', day_calls: 10, exclusion_reason: null}
+      - input: ref('outlook_holiday_calendar')
+        rows: []
+    expect:
+      rows:
+        - {department: Fire/EMS, forecast_date: '2026-12-02', forecast_calls: '10.0', adjusted_forecast_calls: '10.59', adjusted_error_calls: '-1.41', adjusted_abs_error_calls: '1.41', adjusted_error_pct: '-11.7500000000000000', weather_adjusted_hours: 1, has_weather_adjustment: true, is_scored: true, is_adjusted_scored: true}
+        - {department: Fire/EMS, forecast_date: '2026-12-03', forecast_calls: '10.0', adjusted_forecast_calls: '10.0', adjusted_error_calls: '1.0', adjusted_abs_error_calls: '1.0', adjusted_error_pct: '11.1111111111111111', weather_adjusted_hours: 0, has_weather_adjustment: false, is_scored: true, is_adjusted_scored: true}
+        - {department: Police, forecast_date: '2026-12-02', forecast_calls: '8.0', adjusted_forecast_calls: null, adjusted_error_calls: null, adjusted_abs_error_calls: null, adjusted_error_pct: null, weather_adjusted_hours: null, has_weather_adjustment: null, is_scored: true, is_adjusted_scored: false}
+
+  - name: kpi_adjusted_value_on_its_days_and_experimental_label
+    description: >
+      Adjusted WAPE and bias use only the window days with an adjusted value, the baseline is
+      repeated on exactly those days, weather days are counted, and the label stays
+      experimental below 20 weather days; with the variable at 1 the label is evaluated.
+    model: mart_outlook_accuracy_kpi
+    overrides:
+      vars:
+        weather_adjustment_min_weather_days: 1
+    given:
+      - input: ref('mart_outlook_accuracy_daily')
+        rows:
+          - {department: Fire/EMS, issue_date: '2026-12-01', lead_day: 1, actual_calls: 100, forecast_calls: 90, legacy_forecast_calls: 80, error_calls: -10, abs_error_calls: 10, legacy_error_calls: -20, legacy_abs_error_calls: 20, adjusted_forecast_calls: 95, adjusted_error_calls: -5, adjusted_abs_error_calls: 5, has_weather_adjustment: true, is_adjusted_scored: true, score_status: scored, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-12-02', lead_day: 1, actual_calls: 100, forecast_calls: 110, legacy_forecast_calls: 100, error_calls: 10, abs_error_calls: 10, legacy_error_calls: 0, legacy_abs_error_calls: 0, adjusted_forecast_calls: 110, adjusted_error_calls: 10, adjusted_abs_error_calls: 10, has_weather_adjustment: false, is_adjusted_scored: true, score_status: scored, in_headline_window: true}
+          - {department: Fire/EMS, issue_date: '2026-11-30', lead_day: 1, actual_calls: 50, forecast_calls: 70, legacy_forecast_calls: 50, error_calls: 20, abs_error_calls: 20, legacy_error_calls: 0, legacy_abs_error_calls: 0, adjusted_forecast_calls: null, adjusted_error_calls: null, adjusted_abs_error_calls: null, has_weather_adjustment: null, is_adjusted_scored: false, score_status: scored, in_headline_window: true}
+          - {department: Police, issue_date: '2026-12-01', lead_day: 1, actual_calls: 100, forecast_calls: 90, legacy_forecast_calls: 80, error_calls: -10, abs_error_calls: 10, legacy_error_calls: -20, legacy_abs_error_calls: 20, adjusted_forecast_calls: 90, adjusted_error_calls: -10, adjusted_abs_error_calls: 10, has_weather_adjustment: false, is_adjusted_scored: true, score_status: scored, in_headline_window: true}
+    expect:
+      rows:
+        - {department: Fire/EMS, breakdown: lead day, lead_day: 1, days_scored: 3, adjusted_days_scored: 2, weather_days_scored: 1, adjusted_forecast_calls: 205, adjusted_wape_pct: '7.5000000000000000', adjusted_bias_pct: '2.5000000000000000', baseline_wape_pct_same_days: '10.0000000000000000', wape_pct: '16.0000000000000000', adjusted_label: evaluated}
+        - {department: Fire/EMS, breakdown: lead day, lead_day: 2, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Fire/EMS, breakdown: lead day, lead_day: 3, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Fire/EMS, breakdown: lead day, lead_day: 4, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Fire/EMS, breakdown: lead day, lead_day: 5, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Fire/EMS, breakdown: lead day, lead_day: 6, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Fire/EMS, breakdown: lead day, lead_day: 7, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Fire/EMS, breakdown: all lead days, lead_day: null, days_scored: 3, adjusted_days_scored: 2, weather_days_scored: 1, adjusted_forecast_calls: 205, adjusted_wape_pct: '7.5000000000000000', adjusted_bias_pct: '2.5000000000000000', baseline_wape_pct_same_days: '10.0000000000000000', wape_pct: '16.0000000000000000', adjusted_label: evaluated}
+        - {department: Police, breakdown: lead day, lead_day: 1, days_scored: 1, adjusted_days_scored: 1, weather_days_scored: 0, adjusted_forecast_calls: 90, adjusted_wape_pct: '10.0000000000000000', adjusted_bias_pct: '-10.0000000000000000', baseline_wape_pct_same_days: '10.0000000000000000', wape_pct: '10.0000000000000000', adjusted_label: experimental}
+        - {department: Police, breakdown: lead day, lead_day: 2, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Police, breakdown: lead day, lead_day: 3, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Police, breakdown: lead day, lead_day: 4, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Police, breakdown: lead day, lead_day: 5, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Police, breakdown: lead day, lead_day: 6, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Police, breakdown: lead day, lead_day: 7, days_scored: 0, adjusted_days_scored: 0, weather_days_scored: 0, adjusted_forecast_calls: null, adjusted_wape_pct: null, adjusted_bias_pct: null, baseline_wape_pct_same_days: null, wape_pct: null, adjusted_label: experimental}
+        - {department: Police, breakdown: all lead days, lead_day: null, days_scored: 1, adjusted_days_scored: 1, weather_days_scored: 0, adjusted_forecast_calls: 90, adjusted_wape_pct: '10.0000000000000000', adjusted_bias_pct: '-10.0000000000000000', baseline_wape_pct_same_days: '10.0000000000000000', wape_pct: '10.0000000000000000', adjusted_label: experimental}

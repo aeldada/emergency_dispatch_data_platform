@@ -27,6 +27,18 @@
   legacy_52_week_hour_of_week_mean_calls: the hour-of-week value of mart_outlook_hourly for
   the department, summed over its services (Citywide rows); for comparison only. Null when
   mart_outlook_hourly has no row for that hour of week.
+
+  Weather adjustment (experimental, see mart_outlook_accuracy_kpi.adjusted_label):
+  forecast = one single download for the whole outlook, the latest in
+  fct_weather_forecast_hour. The department effect for the hour's rain and gust class comes
+  from weather_effect_department_selection and is applied only when the hour is in that
+  download and the lead time, from the download's local date to the hour's local date, is at
+  most var outlook_weather_max_lead_days; otherwise the hour stays at baseline.
+    adjusted_expected_calls = expected_calls x (1 + weather_effect_pct / 100)
+  expected_calls stays the baseline. Police has no measured department effect, so its
+  adjusted value always equals the baseline.
+  Limitation: heavy rain is not adjusted (the Fire/EMS rain effect was measured for
+  moderate rain only and does not include higher classes).
 #}
 
 {%- set tz = var('source_timezone') -%}
@@ -35,6 +47,7 @@
 {%- set shape_weeks = var('outlook_shape_weeks') -%}
 {%- set reference_weeks = var('outlook_holiday_reference_weeks') -%}
 {%- set min_reference_days = var('outlook_holiday_min_reference_days') -%}
+{%- set max_lead = var('outlook_weather_max_lead_days') -%}
 
 with last_day as (
     select department, window_end_date as last_complete_date
@@ -154,6 +167,53 @@ outlook_hours as (
     from last_day l
     join {{ ref('dim_time') }} t
       on t.date_local between l.last_complete_date + 1 and l.last_complete_date + {{ horizon }}
+),
+
+latest_download as (
+    select max(fetched_at_utc) as fetched_at_utc
+    from {{ ref('fct_weather_forecast_hour') }}
+),
+
+forecast as (
+    select f.hour_utc, f.rain_class, f.gust_class
+    from {{ ref('fct_weather_forecast_hour') }} f
+    join latest_download l on l.fetched_at_utc = f.fetched_at_utc
+),
+
+hour_weather as (
+    select
+        o.department,
+        o.hour_utc,
+        l.fetched_at_utc                                              as forecast_fetched_at_utc,
+        (o.date_local - (l.fetched_at_utc at time zone '{{ tz }}')::date)
+                                                                      as forecast_lead_days,
+        f.rain_class,
+        f.gust_class,
+        f.hour_utc is not null                                        as is_in_forecast,
+        f.hour_utc is not null
+          and (o.date_local - (l.fetched_at_utc at time zone '{{ tz }}')::date) <= {{ max_lead }}
+                                                                      as is_within_lead
+    from outlook_hours o
+    cross join latest_download l
+    left join forecast f on f.hour_utc = o.hour_utc
+),
+
+hour_effect as (
+    select
+        w.*,
+        s.selected_effect_pct,
+        s.effect_factor,
+        case
+            when not w.is_in_forecast then 'not in forecast'
+            when not w.is_within_lead then 'beyond {{ max_lead }}-day forecast lead'
+            else s.selection_reason
+        end                                                           as selection_reason
+    from hour_weather w
+    left join {{ ref('weather_effect_department_selection') }} s
+      on s.department = w.department
+     and s.rain_class = w.rain_class
+     and s.gust_class = w.gust_class
+     and w.is_within_lead
 )
 
 select
@@ -187,7 +247,21 @@ select
     (o.last_complete_date - {{ 7 * shape_weeks - 1 }})::date           as shape_start_date,
     {{ shape_weeks }}::integer                                         as shape_weeks,
     wf.n_days::integer                                                 as shape_input_days,
-    ((now() at time zone '{{ tz }}')::date)::date                      as as_of_date
+    ((now() at time zone '{{ tz }}')::date)::date                      as as_of_date,
+    we.forecast_fetched_at_utc::timestamptz                            as forecast_fetched_at_utc,
+    we.forecast_lead_days::integer                                     as forecast_lead_days,
+    we.rain_class::text                                                as rain_class,
+    we.gust_class::text                                                as gust_class,
+    we.selected_effect_pct::numeric                                    as weather_effect_pct,
+    we.effect_factor::text                                             as weather_effect_factor,
+    we.selection_reason::text                                          as weather_selection_reason,
+    (case when we.selected_effect_pct is null then 'baseline' else 'adjusted' end)::text
+                                                                       as weather_value_type,
+    (lv.level_calls * wf.factor
+       * case when cal.holiday_group is null then 1 else hf.factor end
+       * hs.share
+       * case when we.selected_effect_pct is null then 1
+              else 1 + we.selected_effect_pct / 100 end)::numeric        as adjusted_expected_calls
 from outlook_hours o
 left join {{ ref('outlook_holiday_calendar') }} cal on cal.date_local = o.date_local
 left join level lv on lv.department = o.department
@@ -200,3 +274,5 @@ left join holiday_factor hf on hf.department = o.department
                            and hf.holiday_group = cal.holiday_group
 left join legacy_slot ls on ls.department = o.department
                         and ls.hour_of_week = o.hour_of_week
+left join hour_effect we on we.department = o.department
+                        and we.hour_utc = o.hour_utc
