@@ -26,6 +26,15 @@ def load_manifest(path=MANIFEST_PATH):
     return manifest
 
 
+def item_tab(page, item):
+    """The tab a card or text is on: its tab key, or the page's first tab (None without tabs)."""
+    tabs = page.get("tabs") or []
+    tab = item.get("tab") or (tabs[0] if tabs else None)
+    if tab is not None and tab not in tabs:
+        raise ValueError(f"{item.get('file') or item.get('markdown', '')[:30]}: tab {tab!r} is not in {tabs}")
+    return tab
+
+
 def question_variables(sql):
     """Return {variable name: required}; a variable is optional when it only appears inside [[ ]]."""
     optional_text = " ".join(OPTIONAL_BLOCK.findall(sql))

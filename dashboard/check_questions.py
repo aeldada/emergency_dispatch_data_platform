@@ -3,7 +3,9 @@
 Each question runs with the filter defaults of its page and no optional filter set, the
 same SQL Metabase runs when the page first opens. Connects to the warehouse on the host
 (PG_HOST, PG_PORT, PG_DATABASE from .env) as dashboard_reader with DASHBOARD_READER_PASSWORD.
-Exits with 1 when a question fails or returns no rows.
+Also checks that every column a question returns has a display name in dashboards.yml.
+Exits with 1 when a question fails, returns no rows, or returns a column without a display
+name.
 
 Usage, from the repo root:
     python -m dashboard.check_questions
@@ -39,15 +41,19 @@ def main():
                 sql = render_with_defaults(card["sql"], page["filters"])
                 started = time.monotonic()
                 try:
-                    rows = conn.execute(sql).fetchall()
+                    cursor = conn.execute(sql)
+                    rows = cursor.fetchall()
                     seconds = time.monotonic() - started
-                    status = "ok" if rows else "NO ROWS"
-                    failures += 0 if rows else 1
+                    unnamed = [c.name for c in cursor.description if c.name not in card.get("columns", {})]
+                    status = "ok" if rows and not unnamed else "NO ROWS" if not rows else "UNNAMED"
+                    failures += 0 if status == "ok" else 1
+                    if unnamed:
+                        print(f"         columns without a display name: {unnamed}")
                     print(f"{status:8} {len(rows):6} rows {seconds:6.2f}s  {page['name']} / {card['title']}")
                 except psycopg.Error as error:
                     failures += 1
                     print(f"{'ERROR':8} {page['name']} / {card['title']}: {error}".strip())
-    print(f"{failures} question(s) failed or returned no rows")
+    print(f"{failures} question(s) failed, returned no rows or have unnamed columns")
     return 1 if failures else 0
 
 
