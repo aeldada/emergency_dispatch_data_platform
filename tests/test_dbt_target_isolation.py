@@ -27,18 +27,39 @@ DUMMY_DATABASE = "isolation_test_db"
 PROD_SCHEMAS = {"silver", "gold", "marts", "quarantine", "ops"}
 DEV_SCHEMAS = {f"dev_{s}" for s in PROD_SCHEMAS}
 SOURCE_SCHEMAS = {"bronze", "ops"}
-# The only model hooks allowed, by node id. police_call_incremental deletes the calls it
+# The only model hook allowed, by node id: police_call_incremental deletes the calls it
 # rebuilds in a pre-hook (see the model's header).
-ALLOWED_PRE_HOOKS = {"model.emergency_dispatch.police_call_incremental"}
-# What an allowed hook may use: {{ this }}, source('bronze', ...), var(...) and
-# is_incremental(); no ref(), no other source and no schema-qualified table except its own
-# temporary table in pg_temp.
-JINJA_EXPRESSION = re.compile(r"\{\{\s*(.*?)\s*\}\}", re.DOTALL)
-JINJA_STATEMENT = re.compile(r"\{%-?\s*(.*?)\s*-?%\}", re.DOTALL)
-ALLOWED_EXPRESSION = re.compile(r"^(this|source\('bronze',\s*'\w+'\)|var\('\w+'(,\s*\w+)?\))$")
-ALLOWED_STATEMENTS = {"if is_incremental()", "endif"}
-SCHEMA_QUALIFIED = re.compile(r"\b(?:from|join|into|update|table)\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\b",
-                              re.IGNORECASE)
+POLICE_INCREMENTAL = "model.emergency_dispatch.police_call_incremental"
+ALLOWED_PRE_HOOKS = {POLICE_INCREMENTAL}
+# The reviewed text of that pre-hook. The hook in the manifest must equal it apart from
+# whitespace outside SQL string literals and Jinja blocks (hook_matches_reviewed).
+REVIEWED_POLICE_INCREMENTAL_PRE_HOOK = """
+        {% if is_incremental() %}
+        create temporary table police_call_incremental__affected_keys on commit drop as
+        with new_rows as (
+            select record->>'cad_number' as cad_number, source_file
+            from {{ source('bronze', 'police_raw') }}
+            where loaded_at > (
+                    select coalesce(max(bronze_loaded_at), '-infinity'::timestamptz)
+                    from {{ this }}
+                  ) - interval '{{ var('police_incremental_lookback_hours', 24) }} hours'
+        )
+        select cad_number from new_rows
+        union
+        select t.cad_number
+        from {{ this }} t
+        where t.source_file in (select source_file from new_rows);
+
+        delete from {{ this }}
+        where cad_number in (select cad_number from pg_temp.police_call_incremental__affected_keys);
+        {% endif %}
+"""
+# Jinja blocks, and SQL string literals that may contain Jinja blocks, are kept verbatim.
+VERBATIM = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|'(?:[^'{]|\{\{.*?\}\}|\{(?!\{)|'')*'", re.DOTALL)
+TEMP_TABLE = "police_call_incremental__affected_keys"
+ALLOWED_JINJA = re.compile(r"^\{\{ (this|source\('bronze', '\w+'\)|var\('\w+', \d+\)) \}\}$")
+WRITE_VERBS = re.compile(r"\b(insert|update|delete|truncate|drop|alter|create|merge|copy|grant|revoke|set|reset|"
+                         r"do|execute|call|vacuum|lock|comment|refresh|cluster|reindex)\b", re.IGNORECASE)
 WRITING_TYPES = ("model", "seed", "snapshot")
 
 
@@ -113,39 +134,130 @@ def test_no_run_hooks_or_model_hooks(manifests):
         assert pre_hooked == ALLOWED_PRE_HOOKS, (target, pre_hooked)
 
 
-def hook_problems(sql):
-    """What an allowed pre-hook uses beyond {{ this }}, source('bronze', ...), var(...),
-    is_incremental() and its own pg_temp table; empty when nothing."""
-    problems = [f"expression {e!r}" for e in JINJA_EXPRESSION.findall(sql)
-                if not ALLOWED_EXPRESSION.match(e.strip())]
-    problems += [f"statement {st!r}" for st in JINJA_STATEMENT.findall(sql)
-                 if st.strip() not in ALLOWED_STATEMENTS]
-    plain = JINJA_STATEMENT.sub(" ", JINJA_EXPRESSION.sub(" ", sql))
-    plain = re.sub(r"'[^']*'", " ", re.sub(r"--[^\n]*", " ", plain))
-    problems += [f"table {schema}.{name}" for schema, name in SCHEMA_QUALIFIED.findall(plain)
-                 if schema.lower() != "pg_temp"]
+def split_verbatim(sql):
+    """[(is_verbatim, text)] for the hook: Jinja blocks and string literals, and the text between."""
+    parts, position = [], 0
+    for match in VERBATIM.finditer(sql):
+        parts.append((False, sql[position:match.start()]))
+        parts.append((True, match.group()))
+        position = match.end()
+    parts.append((False, sql[position:]))
+    return parts
+
+
+def normalized(sql):
+    """The hook with each whitespace run outside literals and Jinja blocks made one space.
+    No other character is changed, removed or added."""
+    return "".join(text if verbatim else re.sub(r"\s+", " ", text) for verbatim, text in split_verbatim(sql)).strip()
+
+
+def hook_matches_reviewed(sql):
+    """Fail-closed: true only when the hook equals the reviewed hook apart from whitespace
+    outside literals and Jinja blocks. A comment would change how a newline acts, so any
+    comment fails, even one copied into both."""
+    plain = "".join(text for verbatim, text in split_verbatim(sql) if not verbatim)
+    if "--" in plain or "/*" in plain:
+        return False
+    return normalized(sql) == normalized(REVIEWED_POLICE_INCREMENTAL_PRE_HOOK)
+
+
+def hook_shape_problems(sql):
+    """Independent of the reviewed text: what makes the hook more than "build the temp table
+    of affected keys from Bronze and this table, then delete those keys from this table"."""
+    body = normalized(sql)
+    wrapper = re.fullmatch(r"\{% if is_incremental\(\) %\} (.*) \{% endif %\}", body, re.DOTALL)
+    if not wrapper:
+        return ["not one {% if is_incremental() %} ... {% endif %} block"]
+    body = wrapper.group(1)
+    parts = split_verbatim(body)
+    plain = " ".join(text for verbatim, text in parts if not verbatim)
+    problems = [f"character {c!r}" for c in ('"', "$", "\\", "--", "/*") if c in plain]
+    problems += [f"Jinja {text!r}" for verbatim, text in parts
+                 if verbatim and text.startswith("{") and not ALLOWED_JINJA.match(text)]
+    # statements: split on ; outside literals and Jinja
+    statements, current = [], ""
+    for verbatim, text in parts:
+        if verbatim:
+            current += text
+            continue
+        pieces = text.split(";")
+        current += pieces[0]
+        for piece in pieces[1:]:
+            statements.append(current.strip())
+            current = piece
+    statements.append(current.strip())
+    statements = [st for st in statements if st]
+    prefixes = (f"create temporary table {TEMP_TABLE} on commit drop as ", "delete from {{ this }} where ")
+    if len(statements) != 2 or not all(st.lower().startswith(pre) for st, pre in zip(statements, prefixes)):
+        return problems + [f"statements are not exactly: {list(prefixes)}"]
+    rest = " ".join(st[len(pre):] for st, pre in zip(statements, prefixes))
+    rest_plain = " ".join(text for verbatim, text in split_verbatim(rest) if not verbatim)
+    problems += [f"write verb {m.group(1)!r}" for m in WRITE_VERBS.finditer(rest_plain)]
+    ctes = set(re.findall(r"(?:\bwith|,) (\w+) as \(", rest, re.IGNORECASE))
+    readable = {"{{ this }}", "(", f"pg_temp.{TEMP_TABLE}", *ctes}
+    for keyword, table in re.findall(r"\b(from|join) (\{\{.*?\}\}|\(|[\w.]+)", rest, re.IGNORECASE):
+        if table not in readable and not table.startswith("{{ source('bronze', "):
+            problems.append(f"reads {table!r}")
     return problems
 
 
-def test_allowed_pre_hook_reads_only_itself_and_bronze(manifests):
+def test_allowed_pre_hook_is_the_reviewed_hook(manifests):
     for target, manifest in manifests.items():
-        for node_id in ALLOWED_PRE_HOOKS:
-            hooks = manifest["nodes"][node_id]["config"]["pre-hook"]
-            assert hooks, (target, node_id)
-            for hook in hooks:
-                assert hook_problems(hook["sql"]) == [], (target, node_id, hook_problems(hook["sql"]))
-                assert "{{ this }}" in hook["sql"] and "source('bronze'" in hook["sql"]
+        hooks = manifest["nodes"][POLICE_INCREMENTAL]["config"]["pre-hook"]
+        assert len(hooks) == 1, (target, hooks)
+        assert hooks[0]["transaction"] is True, target
+        assert hook_matches_reviewed(hooks[0]["sql"]), (target, normalized(hooks[0]["sql"]))
+        assert hook_shape_problems(hooks[0]["sql"]) == [], (target, hook_shape_problems(hooks[0]["sql"]))
 
 
-def test_hook_check_rejects_other_relations():
-    assert hook_problems("delete from {{ this }} where x in (select x from {{ source('bronze', 'police_raw') }})"
-                         " and y > interval '{{ var('lookback', 24) }} hours'"
-                         " {% if is_incremental() %} select 1 from pg_temp.keys {% endif %}") == []
-    assert hook_problems("select 1 from {{ ref('police_call') }}") == ["expression \"ref('police_call')\""]
-    assert hook_problems("select 1 from {{ source('ops', 'run_log') }}") == ["expression \"source('ops', 'run_log')\""]
-    assert hook_problems("delete from silver.police_call") == ["table silver.police_call"]
-    assert hook_problems("select t.cad_number from {{ this }} t join gold.dim_time d on true") == ["table gold.dim_time"]
-    assert hook_problems("{% set x = 1 %}") == ["statement 'set x = 1'"]
+def test_reviewed_hook_passes_both_checks():
+    assert hook_matches_reviewed(REVIEWED_POLICE_INCREMENTAL_PRE_HOOK)
+    assert hook_shape_problems(REVIEWED_POLICE_INCREMENTAL_PRE_HOOK) == []
+
+
+def test_reformatting_outside_literals_is_accepted():
+    reformatted = "\n\n".join("    " + line.strip() for line in REVIEWED_POLICE_INCREMENTAL_PRE_HOOK.splitlines())
+    assert hook_matches_reviewed(reformatted)
+    assert hook_shape_problems(reformatted) == []
+
+
+REVIEWED = REVIEWED_POLICE_INCREMENTAL_PRE_HOOK
+DELETE = "delete from {{ this }}\n        where cad_number in"
+END = "{% endif %}"
+CHANGED_HOOKS = {
+    "whitespace inside a string literal": REVIEWED.replace("24) }} hours'", "24) }}  hours'"),
+    "comment added": REVIEWED.replace("union", "union -- note"),
+    "Bronze source as delete target": REVIEWED.replace(DELETE, "delete from {{ source('bronze', 'police_raw') }}\n        where cad_number in"),
+    "insert into Bronze source": REVIEWED.replace(END, "insert into {{ source('bronze', 'police_raw') }} select 1;\n" + END),
+    "quoted schema.table target": REVIEWED.replace(DELETE, 'delete from "silver"."police_call"\n        where cad_number in'),
+    "quoted mixed-case target": REVIEWED.replace(DELETE, 'delete from "Silver".police_call\n        where cad_number in'),
+    "spaces around the dot": REVIEWED.replace(DELETE, "delete from silver . police_call\n        where cad_number in"),
+    "unqualified target": REVIEWED.replace(DELETE, "delete from police_call\n        where cad_number in"),
+    "unqualified table read": REVIEWED.replace("from new_rows\n        union", "from police_call\n        union"),
+    "truncate added": REVIEWED.replace(END, "truncate police_call;\n" + END),
+    "set search_path added": REVIEWED.replace(END, "set search_path = silver;\n" + END),
+    "dynamic SQL in a DO block": REVIEWED.replace(END, "do $$ begin execute 'delete from silver.police_call'; end $$;\n" + END),
+    "drop table added": REVIEWED.replace(END, "drop table silver.police_call;\n" + END),
+    "alter table added": REVIEWED.replace(END, "alter table silver.police_call add column x int;\n" + END),
+    "statement outside the incremental block": REVIEWED + "\ndelete from {{ this }};",
+    "data-modifying CTE inside the allowed statement": REVIEWED.replace(
+        "        )\n        select cad_number from new_rows",
+        "        ), gone as (delete from police_call returning cad_number)\n        select cad_number from new_rows"),
+    "ref() instead of source()": REVIEWED.replace("{{ source('bronze', 'police_raw') }}", "{{ ref('police_call') }}"),
+    "other source": REVIEWED.replace("{{ source('bronze', 'police_raw') }}", "{{ source('ops', 'run_log') }}"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CHANGED_HOOKS))
+def test_changed_hook_fails_the_reviewed_comparison(name):
+    sql = CHANGED_HOOKS[name]
+    assert sql != REVIEWED, f"{name}: the replacement did not apply"
+    assert not hook_matches_reviewed(sql), name
+
+
+@pytest.mark.parametrize("name", sorted(set(CHANGED_HOOKS) - {"whitespace inside a string literal"}))
+def test_changed_hook_fails_the_shape_check(name):
+    assert hook_shape_problems(CHANGED_HOOKS[name]), name
 
 
 def test_no_snapshots_grants_or_packages(manifests):
