@@ -10,6 +10,7 @@ tests/integration/dev_isolation/check_dev_build_leaves_prod_unchanged.py.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,18 @@ DUMMY_DATABASE = "isolation_test_db"
 PROD_SCHEMAS = {"silver", "gold", "marts", "quarantine", "ops"}
 DEV_SCHEMAS = {f"dev_{s}" for s in PROD_SCHEMAS}
 SOURCE_SCHEMAS = {"bronze", "ops"}
+# The only model hooks allowed, by node id. police_call_incremental deletes the calls it
+# rebuilds in a pre-hook (see the model's header).
+ALLOWED_PRE_HOOKS = {"model.emergency_dispatch.police_call_incremental"}
+# What an allowed hook may use: {{ this }}, source('bronze', ...), var(...) and
+# is_incremental(); no ref(), no other source and no schema-qualified table except its own
+# temporary table in pg_temp.
+JINJA_EXPRESSION = re.compile(r"\{\{\s*(.*?)\s*\}\}", re.DOTALL)
+JINJA_STATEMENT = re.compile(r"\{%-?\s*(.*?)\s*-?%\}", re.DOTALL)
+ALLOWED_EXPRESSION = re.compile(r"^(this|source\('bronze',\s*'\w+'\)|var\('\w+'(,\s*\w+)?\))$")
+ALLOWED_STATEMENTS = {"if is_incremental()", "endif"}
+SCHEMA_QUALIFIED = re.compile(r"\b(?:from|join|into|update|table)\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\b",
+                              re.IGNORECASE)
 WRITING_TYPES = ("model", "seed", "snapshot")
 
 
@@ -94,9 +107,45 @@ def test_no_run_hooks_or_model_hooks(manifests):
         assert not project.get(key), key
     for target, manifest in manifests.items():
         assert not [k for k in manifest["nodes"] if k.startswith("operation.")], target
-        hooked = [k for k, v in manifest["nodes"].items()
-                  if v["config"].get("pre-hook") or v["config"].get("post-hook")]
-        assert not hooked, (target, hooked)
+        post_hooked = [k for k, v in manifest["nodes"].items() if v["config"].get("post-hook")]
+        assert not post_hooked, (target, post_hooked)
+        pre_hooked = {k for k, v in manifest["nodes"].items() if v["config"].get("pre-hook")}
+        assert pre_hooked == ALLOWED_PRE_HOOKS, (target, pre_hooked)
+
+
+def hook_problems(sql):
+    """What an allowed pre-hook uses beyond {{ this }}, source('bronze', ...), var(...),
+    is_incremental() and its own pg_temp table; empty when nothing."""
+    problems = [f"expression {e!r}" for e in JINJA_EXPRESSION.findall(sql)
+                if not ALLOWED_EXPRESSION.match(e.strip())]
+    problems += [f"statement {st!r}" for st in JINJA_STATEMENT.findall(sql)
+                 if st.strip() not in ALLOWED_STATEMENTS]
+    plain = JINJA_STATEMENT.sub(" ", JINJA_EXPRESSION.sub(" ", sql))
+    plain = re.sub(r"'[^']*'", " ", re.sub(r"--[^\n]*", " ", plain))
+    problems += [f"table {schema}.{name}" for schema, name in SCHEMA_QUALIFIED.findall(plain)
+                 if schema.lower() != "pg_temp"]
+    return problems
+
+
+def test_allowed_pre_hook_reads_only_itself_and_bronze(manifests):
+    for target, manifest in manifests.items():
+        for node_id in ALLOWED_PRE_HOOKS:
+            hooks = manifest["nodes"][node_id]["config"]["pre-hook"]
+            assert hooks, (target, node_id)
+            for hook in hooks:
+                assert hook_problems(hook["sql"]) == [], (target, node_id, hook_problems(hook["sql"]))
+                assert "{{ this }}" in hook["sql"] and "source('bronze'" in hook["sql"]
+
+
+def test_hook_check_rejects_other_relations():
+    assert hook_problems("delete from {{ this }} where x in (select x from {{ source('bronze', 'police_raw') }})"
+                         " and y > interval '{{ var('lookback', 24) }} hours'"
+                         " {% if is_incremental() %} select 1 from pg_temp.keys {% endif %}") == []
+    assert hook_problems("select 1 from {{ ref('police_call') }}") == ["expression \"ref('police_call')\""]
+    assert hook_problems("select 1 from {{ source('ops', 'run_log') }}") == ["expression \"source('ops', 'run_log')\""]
+    assert hook_problems("delete from silver.police_call") == ["table silver.police_call"]
+    assert hook_problems("select t.cad_number from {{ this }} t join gold.dim_time d on true") == ["table gold.dim_time"]
+    assert hook_problems("{% set x = 1 %}") == ["statement 'set x = 1'"]
 
 
 def test_no_snapshots_grants_or_packages(manifests):
