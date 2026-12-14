@@ -1,0 +1,21 @@
+version: 2
+
+models:
+  - name: police_call_incremental
+    description: >
+      Shadow copy of police_call built incrementally: only the calls with Bronze rows loaded after the
+      latest bronze_loaded_at in the table minus a lookback (var police_incremental_lookback_hours,
+      default 24), plus the calls whose current row came from a file that was just loaded again, are
+      rebuilt. Same columns and rules as police_call. police_call stays the official table; nothing reads
+      this one. The test police_call_incremental_matches_police_call checks every run that both tables
+      are identical.
+    columns:
+      - name: cad_number
+        description: Call ID, 9 digits; one row per call.
+        data_tests:
+          - unique:
+              config:
+                severity: warn
+          - not_null:
+              config:
+                severity: warn
