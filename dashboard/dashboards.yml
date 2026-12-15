@@ -1,216 +1,208 @@
-# Dashboards built by setup_metabase.py. One dashboard per page, all in one collection.
+# Dashboards built by setup_metabase.py, all in one collection. Dashboards and questions in
+# the collection that are not listed here are archived by the setup script (never deleted).
 #
 # reads:   the only marts / ops tables or views the page's questions may select from
 #          (checked by tests/test_dashboard_questions.py).
 # filters: dashboard filters. Each one is connected to the question variable of the same
 #          name ({{name}} in the SQL). type text or number; values is a fixed list, or
-#          values_sql is run once at setup to fill the list.
-# cards:   question SQL file under questions/, chart type and position on a 24-column grid
-#          (row, col, width, height).
-# texts:   markdown cards.
+#          values_sql is run once at setup to fill the list. A filter with on_heading is
+#          shown on that section title tile instead of the page header.
+# cards:   question SQL file under questions/, chart type, position on a 24-column grid
+#          (row, col, width, height), and the display name of every column the question
+#          returns (columns).
+# texts:   markdown cards; heading: true makes a section title tile.
+# tabs:    tab names in order. A card or text goes on the tab named by its tab key, or on the
+#          first tab when it has none; positions are per tab.
 
 collection: Emergency dispatch
 database_name: Dispatch warehouse (marts, ops)
 
-weather_attribution: &weather_attribution |
-  Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed under
-  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted to San Francisco
-  local time and grouped into rain and gust classes.
-
 dashboards:
-  - name: Outlook
+  - name: Emergency dispatch
     description: >
-      Last 7 days of demand calls and the expected baseline for the next 7 days.
-      Baseline, no weather adjustment.
+      Response time, weather effects and busiest times of San Francisco fire/EMS and police
+      calls, and on a second tab the health of the pipeline that builds them.
+    tabs: [Emergency dispatch, Pipeline health]
     reads:
       - marts.mart_demand_hourly
-      - marts.mart_outlook_hourly
-    filters:
-      - {name: department, label: Department, type: text, default: Fire/EMS, values: [Fire/EMS, Police]}
-      - {name: service, label: Service, type: text,
-         values_sql: "select distinct service_name from marts.mart_outlook_hourly order by 1"}
-      - {name: area, label: Area, type: text, default: Citywide,
-         values_sql: "select area from marts.mart_outlook_hourly group by area order by area <> 'Citywide', area"}
-    texts:
-      - position: [0, 0, 24, 2]
-        markdown: |
-          **Baseline, no weather adjustment.** Expected calls are the hour-of-week average of
-          the latest two complete years: no seasons, no trend, no weather, no holidays.
-          The line changes from *Actual* to *Expected baseline* at the outlook build date.
-          The most recent actual day can still be incomplete.
-    cards:
-      - file: outlook/calls_per_hour_last_7_days_and_next_7_days.sql
-        title: Calls per hour, last 7 days and next 7 days
-        display: line
-        position: [2, 0, 18, 8]
-        visualization_settings:
-          graph.dimensions: [hour_local, series]
-          graph.metrics: [calls]
-          graph.x_axis.title_text: Local hour
-          graph.y_axis.title_text: Calls per hour
-      - file: outlook/outlook_basis.sql
-        title: Outlook basis
-        display: object
-        position: [2, 18, 6, 8]
-      - file: outlook/expected_calls_per_day_by_service.sql
-        title: Expected calls per day by service (citywide)
-        display: bar
-        position: [10, 0, 24, 7]
-        visualization_settings:
-          graph.dimensions: [date_local, service_name]
-          graph.metrics: [expected_calls]
-          graph.x_axis.title_text: Local date
-          graph.y_axis.title_text: Expected calls
-
-  - name: Weather impact
-    description: >
-      Demand calls next to rain and gusts, plain averages by weather class, and the measured
-      weather effects.
-    reads:
-      - marts.mart_weather_demand_hourly
-      - marts.mart_weather_impact
-      - marts.weather_effect_comparison
-    filters:
-      - {name: department, label: Department, type: text, default: Fire/EMS, values: [Fire/EMS, Police]}
-      - {name: service, label: Service, type: text,
-         values_sql: "select distinct service_name from marts.mart_weather_demand_hourly order by 1"}
-      - {name: days, label: Days shown, type: number, default: 30}
-      - {name: from_year, label: From year, type: number, default: 2024}
-      - {name: to_year, label: To year, type: number, default: 2025}
-    texts:
-      - position: [0, 0, 24, 2]
-        markdown: *weather_attribution
-      - position: [9, 0, 24, 2]
-        markdown: |
-          **Plain averages, not adjusted for season or time of day.** Rainy and windy hours
-          fall mostly in winter and at certain times of day; the adjusted effects are in the
-          table below. *From year* and *To year* apply to these two charts and are set to
-          2024-2025 by default, the period the weather effects were measured over.
-      - position: [17, 0, 24, 2]
-        markdown: |
-          Each effect applies only to its level: *Electrical Hazard* is one call type within
-          Fire and never stands for all Fire calls. Effects 2024-2025 are measured over both
-          years; out of sample = baseline 2024, measured 2025.
-    cards:
-      - file: weather_impact/calls_per_hour_and_rain.sql
-        title: Calls per hour and rain
-        display: combo
-        position: [2, 0, 24, 7]
-        visualization_settings:
-          graph.dimensions: [hour_local]
-          graph.metrics: [calls, rain_mm]
-          graph.x_axis.title_text: Local hour
-          series_settings:
-            calls: {display: line, axis: left, title: Calls per hour}
-            rain_mm: {display: bar, axis: right, title: Rain (mm/h)}
-      - file: weather_impact/average_calls_per_hour_by_rain_class.sql
-        title: Average calls per hour by rain class
-        display: bar
-        position: [11, 0, 12, 6]
-        visualization_settings:
-          graph.dimensions: [service_name, rain_class]
-          graph.metrics: [average_calls_per_hour]
-          graph.y_axis.title_text: Average calls per hour
-      - file: weather_impact/average_calls_per_hour_by_gust_class.sql
-        title: Average calls per hour by gust class
-        display: bar
-        position: [11, 12, 12, 6]
-        visualization_settings:
-          graph.dimensions: [service_name, gust_class]
-          graph.metrics: [average_calls_per_hour]
-          graph.y_axis.title_text: Average calls per hour
-      - file: weather_impact/measured_weather_effects.sql
-        title: Measured weather effects
-        display: table
-        position: [19, 0, 24, 6]
-      - file: weather_impact/check_only_recomputed_vs_decided_effects.sql
-        title: "Check only: recomputed vs decided effects"
-        display: table
-        position: [25, 0, 24, 5]
-
-  - name: Response time
-    description: >
-      How long until help arrives: median and P90 per month, coverage and the latest complete
-      month per area.
-    reads:
       - marts.mart_response_time
+      - marts.mart_weather_impact
+      - marts.mart_outlook_department_hourly
+      - marts.weather_effect_department_selection
+      - marts.mart_outlook_accuracy_kpi
+      - ops.pipeline_status
+      - ops.pipeline_run_status
+      - ops.pipeline_health
+      - ops.pipeline_run_row_count
+      - ops.dbt_node_result
+    # Cards of the first tab that do not follow the department filter; every other question
+    # card there does. No card on the Pipeline health tab follows it.
+    not_filtered_by_department:
+      - weather_effect/call_type_effects_not_applied.sql
+      - key_numbers/latest_pipeline_run.sql
     filters:
       - {name: department, label: Department, type: text, default: Fire/EMS, values: [Fire/EMS, Police]}
-      - {name: area, label: Area, type: text, default: Citywide,
-         values_sql: "select area from marts.mart_response_time group by area order by area <> 'Citywide', area"}
-      - {name: service, label: Service (fire/EMS), type: text, default: All,
-         values_sql: "select service from marts.mart_response_time group by service order by service <> 'All', service"}
-      - {name: priority, label: Priority (police), type: text, default: All, values: [All, A, B, C]}
-      - {name: include_incomplete_month, label: Include current month, type: text, default: 'no', values: ['no', 'yes']}
+      - {name: response_time_measure, label: Response time measure, type: text,
+         default: call to arrival, values: [call to arrival, dispatch to arrival],
+         on_heading: Response time}
     texts:
-      - position: [0, 0, 24, 2]
+      - {position: [0, 0, 24, 1], heading: true, markdown: Key numbers}
+      - {position: [5, 0, 24, 1], heading: true, markdown: Expected calls}
+      - {position: [13, 0, 24, 1], heading: true, markdown: Weather effects on calls}
+      - {position: [26, 0, 24, 1], heading: true, markdown: Response time}
+      - {position: [47, 0, 24, 1], heading: true, markdown: Busiest times}
+      - position: [77, 0, 24, 5]
         markdown: |
-          Medians and P90 cannot be added or averaged across rows. Police: 911 calls only,
-          service is always *All*; fire/EMS has no priority, keep *All*. Durations of 0 s are
-          counted but left out of median and P90. *Small sample* = fewer than 30 calls used.
-    cards:
-      - file: response_time/call_to_arrival_per_month.sql
-        title: Call to arrival per month, median and P90 (minutes)
-        display: line
-        position: [2, 0, 12, 7]
-        visualization_settings:
-          graph.dimensions: [month]
-          graph.metrics: [median_minutes, p90_minutes]
-          graph.y_axis.title_text: Minutes
-      - file: response_time/dispatch_to_arrival_per_month.sql
-        title: Dispatch to arrival per month, median and P90 (minutes)
-        display: line
-        position: [2, 12, 12, 7]
-        visualization_settings:
-          graph.dimensions: [month]
-          graph.metrics: [median_minutes, p90_minutes]
-          graph.y_axis.title_text: Minutes
-      - file: response_time/coverage_per_month.sql
-        title: Coverage per month (% of calls with both times)
-        display: line
-        position: [9, 0, 24, 5]
-        visualization_settings:
-          graph.dimensions: [month]
-          graph.metrics: [call_to_arrival_coverage_pct, dispatch_to_arrival_coverage_pct]
-          graph.y_axis.title_text: Coverage %
-      - file: response_time/latest_complete_month_by_area.sql
-        title: Latest complete month by area
-        display: table
-        position: [14, 0, 24, 10]
-        visualization_settings:
-          table.column_formatting:
-            - columns: [call_to_arrival_small_sample, dispatch_to_arrival_small_sample]
-              type: single
-              operator: "="
-              value: true
-              color: "#F9D45C"
-              highlight_row: false
+          **Data sources:** San Francisco Open Data,
+          [Fire Department and Emergency Medical Services Dispatched Calls for Service](https://data.sfgov.org/d/nuek-vuh3)
+          and [Law Enforcement Dispatched Calls for Service: Closed](https://data.sfgov.org/d/2zdj-bwza).
+          Weather data by [Open-Meteo.com](https://open-meteo.com/), licensed under
+          [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted to San Francisco
+          local time and grouped into rain and gust classes.
 
-  - name: Demand history
-    description: >
-      Demand calls by hour of day and weekday, per month and per year.
-    reads:
-      - marts.mart_demand_hourly
-    filters:
-      - {name: department, label: Department, type: text, default: Fire/EMS, values: [Fire/EMS, Police]}
-      - {name: service, label: Service, type: text,
-         values_sql: "select distinct service_name from marts.mart_demand_hourly order by 1"}
-      - {name: area, label: Area, type: text, default: Citywide,
-         values_sql: "select 'Citywide' as area union all (select distinct area from marts.mart_demand_hourly order by 1)"}
-      - {name: from_year, label: From year, type: number}
-      - {name: to_year, label: To year, type: number}
-    texts:
-      - position: [0, 0, 24, 2]
+          Weather effect: the change in calls per hour that the outlook applies in an hour of that
+          weather class, the smaller of the 2024-2025 and out-of-sample effect (baseline 2024,
+          measured 2025). Response time: fire/EMS all services, police 911 calls of all
+          priorities; durations of 0 s are counted but left out of median and P90. Complete
+          months and years are the ones marked complete in the response time mart.
+      - tab: Pipeline health
+        position: [76, 0, 24, 4]
         markdown: |
-          Demand calls: fire/EMS = all calls; police = 911 calls plus 311/HSOC calls. Without
-          *From year* / *To year*, the hour-by-weekday table and the monthly chart show the last
-          complete year (the year before the newest data). The yearly chart shows all years;
-          its latest year is still incomplete.
+          **Run** = run type and the time in the Airflow run id (UTC). Rows per layer, quarantine
+          and dbt results show the newest run whose counts or dbt results are stored (named in
+          the card at the top right); a run in progress has none yet, so they can be one run
+          behind the status at the top. Statuses
+          come from `ops.pipeline_status` and `ops.pipeline_run_status`: failed > running >
+          warning > ok. Freshness: the newest load into bronze against the warn threshold of
+          the source. Forecast accuracy: WAPE and bias in % over the latest 28 issue dates per
+          lead day; the weather-adjusted value is experimental.
     cards:
-      - file: demand_history/calls_by_hour_of_day_and_weekday.sql
-        title: Calls by hour of day and weekday
+      - file: key_numbers/expected_calls_next_7_days.sql
+        title: Expected calls
+        display: object
+        position: [1, 0, 6, 4]
+        columns: {expected_calls: Expected calls, date_range: From today}
+      - file: expected_calls/expected_calls_per_day.sql
+        title: Expected calls per day · next 7 days, from today
+        display: bar
+        position: [6, 0, 17, 7]
+        columns: {day: Day, expected_calls: Expected calls}
+        visualization_settings:
+          graph.dimensions: [day]
+          graph.metrics: [expected_calls]
+          graph.show_values: true
+          graph.x_axis.title_text: Day (San Francisco)
+          graph.y_axis.title_text: Expected calls
+      - file: expected_calls/outlook_dates.sql
+        title: Outlook dates
+        display: object
+        position: [6, 17, 7, 7]
+        columns: {days_shown: Days shown, outlook_days: Outlook covers, data_up_to: Data up to,
+                  built_on: Built on}
+      - file: key_numbers/median_response_time_latest_complete_month.sql
+        title: Median call to arrival · last month
+        display: object
+        position: [1, 6, 7, 4]
+        columns: {month: Month, median_minutes: Median}
+        column_settings:
+          median_minutes: {suffix: " min"}
+      - file: key_numbers/busiest_weekday_and_hour.sql
+        title: Busiest hour · last 12 months
+        display: object
+        position: [1, 13, 6, 4]
+        columns: {busiest_weekday_and_hour: Hour, average_calls: Average calls}
+      - file: key_numbers/latest_pipeline_run.sql
+        title: Latest pipeline run
+        display: object
+        position: [1, 19, 5, 4]
+        columns: {status: Status, ended: Ended}
+      - file: weather_effect/weather_effects_applied_in_the_outlook.sql
+        title: Weather effect on calls per hour (%)
+        display: row
+        position: [14, 0, 24, 7]
+        columns: {applies_to: Applies to, weather: Weather, weather_order: Weather order, effect_pct: Effect (%)}
+        visualization_settings:
+          graph.dimensions: [applies_to, weather]
+          graph.metrics: [effect_pct]
+          stackable.stack_type: stacked
+          graph.show_values: true
+          graph.x_axis.labels_enabled: false
+          graph.y_axis.title_text: Effect (%)
+          series_settings:
+            Rain: {color: "#378ADD"}
+            Wind gusts: {color: "#EF9F27"}
+            No measured effect: {color: "#B8BBC3"}
+      - file: weather_effect/call_type_effects_not_applied.sql
+        title: Call-type weather effects (not applied in the outlook)
         display: table
-        position: [2, 0, 12, 14]
+        position: [21, 0, 24, 5]
+        columns:
+          call_type: Call type
+          parent_service: Service
+          weather: Weather
+          class: Class
+          measured_range: Range
+          effect_2024_2025_pct: 2024-2025 effect (%)
+          effect_out_of_sample_pct: Out-of-sample effect (%)
+      - file: response_time/median_response_time_per_month.sql
+        title: Median response time per month (minutes)
+        display: line
+        position: [27, 0, 12, 7]
+        columns: {month: Month, measure: Measure, median_minutes: Median (minutes)}
+        visualization_settings:
+          graph.dimensions: [month, measure]
+          graph.metrics: [median_minutes]
+          graph.x_axis.title_text: Month
+          graph.y_axis.title_text: Median (minutes)
+          graph.y_axis.unpin_from_zero: false
+      - file: response_time/p90_response_time_per_month.sql
+        title: 90th percentile (P90) response time per month (minutes)
+        display: line
+        position: [27, 12, 12, 7]
+        columns: {month: Month, measure: Measure, p90_minutes: P90 (minutes)}
+        visualization_settings:
+          graph.dimensions: [month, measure]
+          graph.metrics: [p90_minutes]
+          graph.x_axis.title_text: Month
+          graph.y_axis.title_text: P90 (minutes)
+          graph.y_axis.unpin_from_zero: false
+      - file: response_time/slowest_areas_latest_complete_month.sql
+        title: Slowest areas, latest complete month (median minutes, areas with 30 or more calls)
+        display: row
+        position: [34, 0, 24, 8]
+        columns: {area_label: Area, median_minutes: Median (minutes), month: Month}
+        visualization_settings:
+          graph.dimensions: [area_label]
+          graph.metrics: [median_minutes]
+          graph.show_values: true
+          graph.x_axis.labels_enabled: false
+          graph.y_axis.title_text: Median (minutes)
+      - file: response_time/areas_with_too_few_calls_latest_complete_month.sql
+        title: Areas with too few calls to rank, latest complete month
+        display: table
+        position: [42, 0, 24, 5]
+        columns: {area: Area, calls_used: Calls, note: Note}
+      - file: busiest_times/calls_by_hour_of_day_and_weekday.sql
+        title: Average calls per week by hour and weekday (last 12 months)
+        display: table
+        position: [48, 0, 24, 22]
+        columns:
+          hour_of_day: Hour
+          monday: Monday
+          tuesday: Tuesday
+          wednesday: Wednesday
+          thursday: Thursday
+          friday: Friday
+          saturday: Saturday
+          sunday: Sunday
+        column_settings:
+          monday: {decimals: 1}
+          tuesday: {decimals: 1}
+          wednesday: {decimals: 1}
+          thursday: {decimals: 1}
+          friday: {decimals: 1}
+          saturday: {decimals: 1}
+          sunday: {decimals: 1}
         visualization_settings:
           table.column_formatting:
             - columns: [monday, tuesday, wednesday, thursday, friday, saturday, sunday]
@@ -219,17 +211,78 @@ dashboards:
               min_type: null
               max_type: null
               highlight_row: false
-      - file: demand_history/calls_per_month.sql
-        title: Calls per month
+      - file: busiest_times/calls_per_month.sql
+        title: Calls per month, 24 latest complete months
         display: line
-        position: [2, 12, 12, 7]
+        position: [70, 0, 24, 7]
+        columns: {month: Month, calls: Calls}
         visualization_settings:
-          graph.dimensions: [month, service_name]
+          graph.dimensions: [month]
           graph.metrics: [calls]
-      - file: demand_history/calls_per_year.sql
-        title: Calls per year (all years)
-        display: bar
-        position: [9, 12, 12, 7]
+          graph.x_axis.title_text: Month
+          graph.y_axis.title_text: Calls per month
+      # Pipeline health tab
+      - file: pipeline_health/pipeline_status.sql
+        tab: Pipeline health
+        title: Pipeline status
+        display: object
+        position: [0, 0, 8, 10]
+        columns: {status: Status, reasons: Reasons, run_status: Latest run status, run: Latest run,
+                  started: Started, ended: Ended, retries: Retries}
+      - file: pipeline_health/source_freshness.sql
+        tab: Pipeline health
+        title: Source freshness (times in UTC)
+        display: table
+        position: [0, 8, 16, 6]
+        columns: {source: Source, freshness_status: Freshness, last_loaded: Last load,
+                  load_age_hours: Age (h), warn_after_hours: Warn (h),
+                  newest_event_hour: Newest event}
         visualization_settings:
-          graph.dimensions: [year, service_name]
-          graph.metrics: [calls]
+          table.column_widths: [150, 105, 120, 85, 85, 140]
+      - file: pipeline_health/runs_shown_below.sql
+        tab: Pipeline health
+        title: Runs shown in the counts and dbt results below
+        display: object
+        position: [6, 8, 16, 4]
+        columns: {counts_run: Rows and quarantine, dbt_results_run: dbt results}
+      - file: pipeline_health/recent_pipeline_runs.sql
+        tab: Pipeline health
+        title: Recent pipeline runs (retries and reruns)
+        display: table
+        position: [10, 0, 24, 19]
+        columns: {run: Run, run_type: Run type, started: Started (UTC), ended: Ended (UTC),
+                  status: Status, retries: Retries, reasons: Reasons}
+      - file: pipeline_health/rows_per_layer_latest_run.sql
+        tab: Pipeline health
+        title: Rows per layer, latest run with stored counts
+        display: table
+        position: [29, 0, 24, 14]
+        columns: {layer: Layer, table_name: Table, fire_ems: Fire/EMS, police: Police,
+                  weather_history: Weather history, weather_forecast: Weather forecast,
+                  built_in_run: Rebuilt in run}
+      - file: pipeline_health/quarantine_rows_latest_run.sql
+        tab: Pipeline health
+        title: Quarantined rows per source and rule
+        display: table
+        position: [43, 0, 24, 10]
+        columns: {source: Source, rule_code: Rule, rule_description: Rule description, row_count: Rows}
+      - file: pipeline_health/dbt_results_latest_run.sql
+        tab: Pipeline health
+        title: dbt results by node type
+        display: table
+        position: [53, 0, 24, 9]
+        columns: {step: Step, node_type: Node type, passed: Passed, warned: Warned,
+                  failed: Failed, errored: Errored, skipped: Skipped, nodes: Nodes}
+      - file: pipeline_health/forecast_accuracy_by_lead_day.sql
+        tab: Pipeline health
+        title: Forecast accuracy by lead day (WAPE %, latest 28 issue dates)
+        display: table
+        position: [62, 0, 24, 14]
+        columns: {department: Department, lead_day: Lead day, window_status: Window,
+                  wape_pct: WAPE (%), bias_pct: Bias (%),
+                  legacy_wape_pct: Legacy WAPE (%),
+                  adjusted_wape_pct: Experimental weather-adjusted WAPE (%),
+                  baseline_wape_pct_same_days: "Baseline, same days (%)",
+                  adjusted_label: Adjusted status}
+        visualization_settings:
+          table.column_widths: [95, 70, 115, 75, 70, 110, 250, 160, 115]

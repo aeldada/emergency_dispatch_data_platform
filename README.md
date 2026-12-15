@@ -64,9 +64,13 @@ overwrites the `dbt/target/run_results.json` that the Airflow tasks collect.
 
 ## Dashboard
 
-Metabase (open-source edition, `metabase/metabase:v0.65.8.2`) shows four pages built
-from the dbt marts: **Outlook**, **Weather impact**, **Response time** and
-**Demand history**. Every question is plain SQL over `marts` tables; business logic
+Metabase (open-source edition, `metabase/metabase:v0.65.8.2`) shows one dashboard,
+**Emergency dispatch**, built from the dbt marts and the `ops` run tables, on two tabs.
+**Emergency dispatch** (with a department filter), top to bottom: key numbers, expected
+calls (the department outlook from today), weather effects on calls, response time and
+busiest times. **Pipeline health** (no filter): overall status, recent runs with retries,
+source freshness, rows per layer, quarantined rows per rule, dbt results and forecast
+accuracy. Every question is plain SQL over `marts` and `ops` tables; business logic
 stays in dbt, and no page shows single incidents.
 
 - Services in `docker-compose.yml`: `metabase` (UI at http://127.0.0.1:3001, this
@@ -133,8 +137,9 @@ docker volume create dispatch_metabase_app_db
 docker compose up -d metabase-db metabase
 docker compose ps metabase metabase-db
 
-# 4. Create the admin user, the warehouse connection, the questions and the dashboards.
-#    Safe to run again: it updates what exists instead of adding copies.
+# 4. Create the admin user, the warehouse connection, the questions and the dashboard.
+#    Safe to run again: it updates what exists instead of adding copies, and archives
+#    dashboards and questions of the collection that dashboards.yml no longer lists.
 python -m dashboard.setup_metabase
 
 # 5. Check that every question returns rows as dashboard_reader, directly and through Metabase.
@@ -149,9 +154,6 @@ docker compose exec -T postgres sh -c 'psql -q -U dashboard_reader -d "$POSTGRES
   < dashboard/warehouse_role/check_dashboard_reader.sql
 ```
 
-The Weather impact page needs `marts.mart_weather_demand_hourly`, which the next dbt
-build creates (or `bin/dbt.sh build --target prod -s mart_weather_demand_hourly`).
-
 The role file must run as the role that owns the dbt models (`PG_USER`), because the
 default privileges apply to objects that this role creates.
 
@@ -159,7 +161,8 @@ default privileges apply to objects that this role creates.
 
 Edit the SQL file or `dashboard/dashboards.yml`, then run
 `python -m dashboard.setup_metabase` again. Changes made by hand in the Metabase UI to
-these dashboards are replaced on the next run. `pytest tests/test_dashboard_questions.py`
+these dashboards are replaced on the next run. A question or dashboard removed from
+`dashboards.yml` is archived (Metabase trash, can be restored), never deleted. `pytest tests/test_dashboard_questions.py`
 checks that every question reads only the marts its page declares.
 
 ### Notes

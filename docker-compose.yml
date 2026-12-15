@@ -186,6 +186,9 @@ services:
       MB_CHECK_FOR_UPDATES: 'false'
       MB_SITE_NAME: Emergency dispatch
       JAVA_TIMEZONE: UTC
+      # at most 3 open connections to the warehouse, below the 5 allowed for dashboard_reader,
+      # so direct checks as dashboard_reader can still connect
+      MB_JDBC_DATA_WAREHOUSE_MAX_CONNECTION_POOL_SIZE: '3'
     ports:
       - "127.0.0.1:3001:3000"  # only reachable from this machine
     healthcheck:
